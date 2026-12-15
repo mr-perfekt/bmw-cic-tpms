@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- IDs must match src/plugin.cpp. -->
 <pluginApps>
-  <pluginApp applicationType="Multimedia" applicationWeight="0" text="Tyre pressure">
+  <pluginApp applicationType="VehicleInformation" applicationWeight="0" text="Tyre pressure">
     <actions>
       <raAction id="30" />
     </actions>

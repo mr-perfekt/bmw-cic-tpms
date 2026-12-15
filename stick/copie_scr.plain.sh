@@ -9,6 +9,11 @@
 #   folder is removed again: no plugin is better than half of one.
 # - REMOVE.TXT on the stick: that folder is deleted.
 #
+# Before the first install from a stick, the whole flash, /dev/fs0 (128 MB),
+# is copied raw to RDCBACKUP/fs0.img on it; without that copy nothing is
+# installed. With a programmer it puts the unit back as it was. It also holds
+# the owner's data (the persistence partitions): keep it private.
+#
 # The flash filesystem is made writable only for the change and read-only
 # again right after it. Only when the flash changed is the unit restarted, by
 # ending HmiMain: the root application then resets the unit. Left in after the
@@ -23,6 +28,7 @@ USB=/fs/usb0
 EFS=/mnt/EFS_RO
 DST=$EFS/Hmi/data/ro/Plugins/RDC
 FILES="TyrePressure.so TyrePressure.xml TyrePressure.manifest"
+BACKUP=RDCBACKUP
 PLUGIN_LOG=/mnt/hbdebug/rdc/plugin.log
 RESTART=0
 
@@ -33,6 +39,28 @@ readonly_again() { flush; mount -ur $EFS || mount -u -r /dev/fs0p3 $EFS; flush; 
 [ -d "$USB" ] || exit 0
 exec >> "$USB/RDCLOG.TXT" 2>&1 || exit 80
 echo "== tyre pressure plugin stick, at $USB"
+
+backup_flash() {
+    if [ -f "$USB/$BACKUP/fs0.img" ]; then
+        echo "flash backup on the stick already"
+        return 0
+    fi
+
+    mkdir -p "$USB/$BACKUP"
+    echo "copying /dev/fs0 to $BACKUP/fs0.img"
+    flush
+
+    # Through a temporary name, so an interrupted copy never counts as a backup.
+    if cp /dev/fs0 "$USB/$BACKUP/fs0.part" && mv "$USB/$BACKUP/fs0.part" "$USB/$BACKUP/fs0.img"; then
+        ls -l "$USB/$BACKUP/fs0.img"
+        flush
+        return 0
+    fi
+
+    rm -f "$USB/$BACKUP/fs0.part"
+    echo "FAILED: no flash backup, nothing installed"
+    return 1
+}
 
 install_files() {
     TODO=
@@ -45,6 +73,7 @@ install_files() {
         return 0
     fi
 
+    backup_flash || return 1
     WAS_THERE=0
     [ -d "$DST" ] && WAS_THERE=1
     writable || { echo "FAILED: the flash filesystem did not become writable, nothing changed"; return 1; }

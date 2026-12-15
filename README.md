@@ -9,9 +9,10 @@ Plugins load only with `REMOTE_HMI` coded active in the CIC.
 ## Status
 
 Stage 1: a page with fixed text ("-- bar" for each wheel), reached from the
-Multimedia menu. It shows that HmiMain loads the library, lists the entry and
-calls the handlers: the status line counts how often the page was shown and
-how often Refresh was pressed. No vehicle data yet. Not tried on a car yet.
+vehicle information menu (`applicationType="VehicleInformation"`). It shows
+that HmiMain loads the library, lists the entry and calls the handlers: the
+status line counts how often the page was shown and how often Refresh was
+pressed. No vehicle data yet. Not tried on a car yet.
 
 ## Layout
 
@@ -48,9 +49,12 @@ stick/make-stick.sh /Volumes/STICK           # installs build/RDC
 stick/make-stick.sh /Volumes/STICK remove    # removes it
 ```
 
-Insert it with the CIC running. The script writes the files to
-`/mnt/EFS_RO/Hmi/data/ro/Plugins/RDC` and restarts the unit when something
-changed. Its report is `RDCLOG.TXT` on the stick; the plugin's own log
+Insert it with the CIC running. Before the first install the script copies
+the whole flash, `/dev/fs0` (128 MB), to `RDCBACKUP/fs0.img` on the stick, and
+installs nothing without that copy: with a programmer it restores the unit.
+It holds the owner's data, so keep it private. Then the script writes the
+files to `/mnt/EFS_RO/Hmi/data/ro/Plugins/RDC` and restarts the unit when
+something changed. Its report is `RDCLOG.TXT` on the stick; the plugin's own log
 (`/mnt/hbdebug/rdc/plugin.log`) is copied to `RDCPLUGIN.TXT` on every run.
 
 A plugin that makes HmiMain fail while loading can put the unit into a restart
