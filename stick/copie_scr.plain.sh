@@ -23,6 +23,9 @@
 # plugin's own log, /mnt/hbdebug/rdc/plugin.log, to RDCPLUGIN.TXT. The unit's
 # dumper writes a core file of every crashing process to /mnt/hbdebug/core;
 # HmiMain's are copied to RDCCORE/ on the stick, each once, for a debugger.
+#
+# A new version removes the plugin's start mark (src/plugin.cpp, mark_start),
+# so that it tries the one start-up call into HmiMain again.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 USB=/fs/usb0
@@ -32,6 +35,7 @@ DST=$EFS/Hmi/data/ro/Plugins/RDC
 FILES="TyrePressure.so TyrePressure.xml TyrePressure.manifest"
 BACKUP=RDCBACKUP
 PLUGIN_LOG=/mnt/hbdebug/rdc/plugin.log
+START_MARK=/mnt/hbdebug/rdc/start.mark
 CORES=/mnt/hbdebug/core
 RESTART=0
 
@@ -101,6 +105,9 @@ install_files() {
         RESTART=$WAS_THERE
     else
         RESTART=1
+        if [ -f "$START_MARK" ]; then
+            rm -f "$START_MARK" && echo "start mark of the last version removed"
+        fi
     fi
 
     readonly_again
@@ -137,6 +144,9 @@ fi
 
 ls -l "$DST" 2>&1
 df -k $EFS 2>&1
+if [ -f "$START_MARK" ]; then
+    echo "start mark present: a start of the plugin stopped at the ProcUnit"
+fi
 
 if [ -f "$PLUGIN_LOG" ]; then
     cp "$PLUGIN_LOG" "$USB/RDCPLUGIN.TXT" && echo "plugin log copied to RDCPLUGIN.TXT"

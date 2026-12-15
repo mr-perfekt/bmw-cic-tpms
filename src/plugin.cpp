@@ -47,6 +47,7 @@ enum Listening {
 
 const char LOG_DIR[] = "/mnt/hbdebug/rdc";
 const char LOG_FILE[] = "/mnt/hbdebug/rdc/plugin.log";
+const char START_MARK[] = "/mnt/hbdebug/rdc/start.mark";
 const unsigned RAW_SIZE = 7;
 const unsigned char NO_PRESSURE = 0xFF;
 const unsigned MBAR_PER_STEP = 25;
@@ -131,6 +132,32 @@ bool same_build()
     return true;
 }
 
+// The one call into HmiMain while it starts. A crash there would restart the
+// unit before a stick can help, so a mark on the disk brackets the call: found
+// at the next start, it means the call failed, and it is not made again until
+// the stick installs another version and removes the mark. Without a disk to
+// write it on, the call is not made either.
+bool mark_start()
+{
+    mkdir(LOG_DIR, 0755);
+
+    if (access(START_MARK, F_OK) == 0) {
+        log_line("the last start stopped at the ProcUnit: not asked again");
+        return false;
+    }
+
+    int fd = open(START_MARK, O_WRONLY | O_CREAT | O_EXCL, 0644);
+
+    if (fd < 0) {
+        log_line("no start mark written: ProcUnit not asked");
+        return false;
+    }
+
+    bool kept = fsync(fd) == 0;
+    close(fd);
+    return kept;
+}
+
 // Runs on the thread that calls create, which is HmiMain's own.
 void find_executor()
 {
@@ -139,8 +166,14 @@ void find_executor()
         return;
     }
 
+    if (!mark_start()) {
+        listening = NO_EXECUTOR;
+        return;
+    }
+
     log_line("build matches, asking for the ProcUnit");
     char *unit = (char *)((CurrentProcUnit)hmimain::CURRENT_PROC_UNIT)();
+    unlink(START_MARK);
     void *candidate = unit ? unit + hmimain::EXECUTOR_OFFSET : 0;
 
     if (!candidate || *(unsigned long *)candidate != hmimain::EXECUTOR_VTABLE) {
