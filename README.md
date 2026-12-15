@@ -8,13 +8,17 @@ Plugins load only with `REMOTE_HMI` coded active in the CIC.
 
 ## Status
 
-Stage 1: a page with fixed text ("-- bar" for each wheel), reached from the
-vehicle information menu (`applicationType="VehicleInformation"`). It shows
-that HmiMain loads the library, lists the entry and calls the handlers: the
-status line counts how often the page was shown and how often Refresh was
-pressed. No vehicle data yet. Works on the author's E63 (2026-12-15): the
-entry is the last one of the Vehicle info menu and every page opening and
-button press reaches the plugin.
+Stage 1 works on the author's E63 (2026-12-15): the entry is the last one of
+the vehicle information menu (`applicationType="VehicleInformation"`), and
+every page opening and press of Refresh reaches the plugin.
+
+Stage 2, version 0.2, not tried on a car yet: when the page is first opened,
+the plugin registers a listener on HmiMain's `CRDCValues` property, which the
+CIC fills from the tyre pressure monitor's bus message `0x31C`, and shows the
+pressures, 25 mbar per step. The status line shows the update count and the
+seven raw bytes. Before calling into HmiMain the plugin compares the code at
+every address it uses with the bytes in `src/hmimain.h`; on another HmiMain
+build it calls nothing and says so. Its log is `/mnt/hbdebug/rdc/plugin.log`.
 
 ## Layout
 
@@ -22,6 +26,7 @@ button press reaches the plugin.
 |---|---|
 | `src/plugin.cpp` | the plugin: `pluginAppInfo`, create and destroy, handlers |
 | `src/framework.h` | the framework classes used, declared by hand |
+| `src/hmimain.h` | the HmiMain functions and offsets used, with code fingerprints |
 | `stubs/libAppFramework.A.so.syms` | the framework exports used; the build links against a stub made from it |
 | `package/RDC/` | the manifest and the page description |
 | `stick/` | the USB stick script that installs or removes the plugin |
