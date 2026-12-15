@@ -12,7 +12,9 @@ Stage 1: a page with fixed text ("-- bar" for each wheel), reached from the
 vehicle information menu (`applicationType="VehicleInformation"`). It shows
 that HmiMain loads the library, lists the entry and calls the handlers: the
 status line counts how often the page was shown and how often Refresh was
-pressed. No vehicle data yet. Not tried on a car yet.
+pressed. No vehicle data yet. Works on the author's E63 (2026-12-15): the
+entry is the last one of the Vehicle info menu and every page opening and
+button press reaches the plugin.
 
 ## Layout
 
@@ -57,8 +59,10 @@ files to `/mnt/EFS_RO/Hmi/data/ro/Plugins/RDC` and restarts the unit when
 something changed. Its report is `RDCLOG.TXT` on the stick; the plugin's own log
 (`/mnt/hbdebug/rdc/plugin.log`) is copied to `RDCPLUGIN.TXT` on every run.
 
-A plugin that makes HmiMain fail while loading can put the unit into a restart
-loop that ends before the stick's script gets its turn. So the plugin does
+The CIC runs a stick's script when the stick is put in while it is up; a stick
+left in during a restart is not run again. A plugin that makes HmiMain fail
+while loading can put the unit into a restart loop that ends before the
+stick's script gets its turn. So the plugin does
 nothing at start-up beyond what working third-party plugins do, and anything
 riskier will wait until its page is opened.
 
