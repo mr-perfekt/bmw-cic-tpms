@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- IDs must match src/plugin.cpp. -->
+<pluginApps>
+  <pluginApp applicationType="Multimedia" applicationWeight="0" text="Tyre pressure">
+    <actions>
+      <raAction id="30" />
+    </actions>
+    <models>
+      <raDataModel id="20" />
+      <raDataModel id="21" />
+      <raDataModel id="22" />
+      <raDataModel id="23" />
+      <raDataModel id="24" />
+    </models>
+    <hmiStates>
+      <hmiState id="10" text="Tyre pressure">
+        <components>
+          <label id="11" text="" model="21" />
+          <label id="12" text="" model="22" />
+          <label id="13" text="" model="23" />
+          <label id="14" text="" model="24" />
+          <label id="15" text="" model="20" />
+          <button id="16" action="30" text="Refresh" />
+        </components>
+      </hmiState>
+    </hmiStates>
+    <events />
+  </pluginApp>
+</pluginApps>

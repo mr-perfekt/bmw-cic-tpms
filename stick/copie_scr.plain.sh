@@ -1,0 +1,123 @@
+#!/bin/ksh
+# Installs, updates or removes the tyre pressure plugin on a BMW CIC from a USB
+# stick. The unit's script launcher runs copie_scr.sh from the stick's root
+# (encoded, see tools/copiescr.py) when the stick is attached, with the stick's
+# mount point as the argument.
+#
+# - RDC/ on the stick, with TyrePressure.so, .xml and .manifest: those files go
+#   to /mnt/EFS_RO/Hmi/data/ro/Plugins/RDC where they differ. If one fails, the
+#   folder is removed again: no plugin is better than half of one.
+# - REMOVE.TXT on the stick: that folder is deleted.
+#
+# The flash filesystem is made writable only for the change and read-only
+# again right after it. Only when the flash changed is the unit restarted, by
+# ending HmiMain: the root application then resets the unit. Left in after the
+# restart, the stick finds nothing to change and does not restart it again.
+#
+# Every run appends its report to RDCLOG.TXT on the stick, and copies the
+# plugin's own log, /mnt/hbdebug/rdc/plugin.log, to RDCPLUGIN.TXT.
+PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
+export PATH
+USB=/fs/usb0
+[ -n "$1" ] && [ -d "$1" ] && USB=$1
+EFS=/mnt/EFS_RO
+DST=$EFS/Hmi/data/ro/Plugins/RDC
+FILES="TyrePressure.so TyrePressure.xml TyrePressure.manifest"
+PLUGIN_LOG=/mnt/hbdebug/rdc/plugin.log
+RESTART=0
+
+flush() { sync 2>/dev/null; /bin/sync 2>/dev/null; }
+writable() { mount -uw $EFS || mount -u -w /dev/fs0p3 $EFS; }
+readonly_again() { flush; mount -ur $EFS || mount -u -r /dev/fs0p3 $EFS; flush; }
+
+[ -d "$USB" ] || exit 0
+exec >> "$USB/RDCLOG.TXT" 2>&1 || exit 80
+echo "== tyre pressure plugin stick, at $USB"
+
+install_files() {
+    TODO=
+    for F in $FILES; do
+        cmp -s "$USB/RDC/$F" "$DST/$F" || TODO="$TODO $F"
+    done
+
+    if [ -z "$TODO" ]; then
+        echo "installed already, the same files"
+        return 0
+    fi
+
+    WAS_THERE=0
+    [ -d "$DST" ] && WAS_THERE=1
+    writable || { echo "FAILED: the flash filesystem did not become writable, nothing changed"; return 1; }
+    mkdir -p "$DST"
+    OK=1
+
+    for F in $TODO; do
+        rm -f "$DST/$F.new"
+        if cp "$USB/RDC/$F" "$DST/$F.new" && cmp -s "$USB/RDC/$F" "$DST/$F.new" &&
+            chmod 555 "$DST/$F.new" && mv -f "$DST/$F.new" "$DST/$F"; then
+            echo "installed $F"
+        else
+            echo "FAILED: $F"
+            OK=0
+            break
+        fi
+    done
+
+    if [ "$OK" = 0 ]; then
+        rm -rf "$DST"
+        echo "removed $DST again"
+        RESTART=$WAS_THERE
+    else
+        RESTART=1
+    fi
+
+    readonly_again
+}
+
+remove_files() {
+    if [ ! -d "$DST" ]; then
+        echo "not installed, nothing to remove"
+        return 0
+    fi
+
+    writable || { echo "FAILED: the flash filesystem did not become writable, nothing changed"; return 1; }
+    rm -rf "$DST"
+    [ -d "$DST" ] && echo "FAILED: $DST is still there" || echo "removed $DST"
+    RESTART=1
+    readonly_again
+}
+
+if [ -f "$USB/REMOVE.TXT" ]; then
+    remove_files
+elif [ -d "$USB/RDC" ]; then
+    MISSING=
+    for F in $FILES; do
+        [ -f "$USB/RDC/$F" ] || MISSING="$MISSING $F"
+    done
+    if [ -n "$MISSING" ]; then
+        echo "FAILED: not on the stick:$MISSING"
+    else
+        install_files
+    fi
+else
+    echo "neither RDC/ nor REMOVE.TXT on the stick: nothing to do"
+fi
+
+ls -l "$DST" 2>&1
+df -k $EFS 2>&1
+
+if [ -f "$PLUGIN_LOG" ]; then
+    cp "$PLUGIN_LOG" "$USB/RDCPLUGIN.TXT" && echo "plugin log copied to RDCPLUGIN.TXT"
+else
+    echo "no plugin log at $PLUGIN_LOG"
+fi
+
+if [ "$RESTART" = 1 ]; then
+    echo "restarting the unit: ending HmiMain"
+    flush
+    slay -f HmiMain > /dev/null 2>&1
+else
+    echo "no restart"
+fi
+
+flush

@@ -1,0 +1,3 @@
+*subtarget_cpp_spec:
+-nostdinc -nostdinc++ -isystem %$QNX_TARGET/usr/include/cpp/c -isystem %$QNX_TARGET/usr/include/cpp/embedded -idirafter %$QNX_TARGET/usr/include -D_ECPP -D_NO_EX -D__SH4__ %{fPIC:-D__PIC__ -D__pic__} %{fpic:-D__PIC__ -D__pic__} %{!mb:-D__LITTLE_ENDIAN__} %{!mb:-D__LITTLEENDIAN__}
+
