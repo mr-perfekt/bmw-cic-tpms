@@ -20,7 +20,9 @@
 # restart, the stick finds nothing to change and does not restart it again.
 #
 # Every run appends its report to RDCLOG.TXT on the stick, and copies the
-# plugin's own log, /mnt/hbdebug/rdc/plugin.log, to RDCPLUGIN.TXT.
+# plugin's own log, /mnt/hbdebug/rdc/plugin.log, to RDCPLUGIN.TXT. The unit's
+# dumper writes a core file of every crashing process to /mnt/hbdebug/core;
+# HmiMain's are copied to RDCCORE/ on the stick, each once, for a debugger.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 USB=/fs/usb0
@@ -30,6 +32,7 @@ DST=$EFS/Hmi/data/ro/Plugins/RDC
 FILES="TyrePressure.so TyrePressure.xml TyrePressure.manifest"
 BACKUP=RDCBACKUP
 PLUGIN_LOG=/mnt/hbdebug/rdc/plugin.log
+CORES=/mnt/hbdebug/core
 RESTART=0
 
 flush() { sync 2>/dev/null; /bin/sync 2>/dev/null; }
@@ -140,6 +143,14 @@ if [ -f "$PLUGIN_LOG" ]; then
 else
     echo "no plugin log at $PLUGIN_LOG"
 fi
+
+ls -lR $CORES 2>&1
+mkdir -p "$USB/RDCCORE"
+for C in $(find $CORES -name 'HmiMain*' -type f 2>/dev/null); do
+    N=${C##*/}
+    cmp -s "$C" "$USB/RDCCORE/$N" && continue
+    cp "$C" "$USB/RDCCORE/$N" && echo "core copied: $N"
+done
 
 if [ "$RESTART" = 1 ]; then
     echo "restarting the unit: ending HmiMain"
