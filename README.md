@@ -12,13 +12,19 @@ Stage 1 works on the author's E63 (2026-12-15): the entry is the last one of
 the vehicle information menu (`applicationType="VehicleInformation"`), and
 every page opening and press of Refresh reaches the plugin.
 
-Stage 2, version 0.2, not tried on a car yet: when the page is first opened,
-the plugin registers a listener on HmiMain's `CRDCValues` property, which the
-CIC fills from the tyre pressure monitor's bus message `0x31C`, and shows the
-pressures, 25 mbar per step. The status line shows the update count and the
-seven raw bytes. Before calling into HmiMain the plugin compares the code at
-every address it uses with the bytes in `src/hmimain.h`; on another HmiMain
-build it calls nothing and says so. Its log is `/mnt/hbdebug/rdc/plugin.log`.
+Stage 2: when the page is first opened, the plugin registers a listener on
+HmiMain's `CRDCValues` property, which the CIC fills from the tyre pressure
+monitor's bus message `0x31C`, and shows the pressures, 25 mbar per step. The
+status line shows the update count and the seven raw bytes. Before calling
+into HmiMain the plugin compares the code at every address it uses with the
+bytes in `src/hmimain.h`; on another HmiMain build it calls nothing and says
+so. Its log is `/mnt/hbdebug/rdc/plugin.log`.
+
+Version 0.2 called HmiMain from the page handler and restarted the unit each
+time the page opened: HmiMain keeps its services per thread, and that thread
+has none. Version 0.3, not tried on a car yet, queues the registration to
+HmiMain's own thread through its executor, as the CarPlay plugin does, and
+checks for a service manager before the first call.
 
 ## Layout
 
