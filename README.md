@@ -28,6 +28,22 @@ manager before the first call. Since 0.3.1 (the executor wants a non-null
 object) it works on the car: parked, the page showed 2.05 / 2.10 / 2.20 /
 2.23 bar on 2026-12-16.
 
+## Plan
+
+All of it for E-series cars, which have no stock tyre pressure display.
+
+1. **1.0, the minimum: a menu entry with the four pressures.** 0.4 brings
+   0.3.2's start-up reasons, values that update on the page by themselves
+   (Refresh stays until that is seen while driving) and a plain status line
+   instead of the raw bytes. Before 1.0: the wheel order checked on the car
+   (let one tyre down a little), install and remove sticks, a licence.
+2. **The stock vehicle status screen.** The pressures in the text fields the
+   stock tyre display uses (`CPeerL6VehicleCheckRDC`), as on cars that have
+   it from the factory.
+3. **Temperatures.** They are not in `0x31C`; the RDC unit gives them in its
+   diagnosis data blocks, to be read from inside the CIC through its
+   diagnosis path.
+
 ## Layout
 
 | Path | What |
