@@ -46,6 +46,8 @@ readonly_again() { flush; mount -ur $EFS || mount -u -r /dev/fs0p3 $EFS; flush; 
 [ -d "$USB" ] || exit 0
 exec >> "$USB/RDCLOG.TXT" 2>&1 || exit 80
 echo "== tyre pressure plugin stick, at $USB"
+date
+pidin info 2>&1 | head -4
 
 backup_flash() {
     if [ -f "$USB/$BACKUP/fs0.img" ]; then
@@ -144,6 +146,8 @@ fi
 
 ls -l "$DST" 2>&1
 df -k $EFS 2>&1
+df -k /mnt/hbdebug 2>&1
+ls -l /mnt/hbdebug/rdc 2>&1
 if [ -f "$START_MARK" ]; then
     echo "start mark present: a start of the plugin stopped at the ProcUnit"
 fi

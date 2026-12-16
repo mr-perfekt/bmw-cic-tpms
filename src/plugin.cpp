@@ -4,6 +4,7 @@
 // listener is registered when the page is first opened, never at start-up, so
 // a fault there cannot keep the unit restarting; the registration runs on
 // HmiMain's own thread, queued there through its executor (src/hmimain.h).
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -15,7 +16,7 @@
 #include "framework.h"
 #include "hmimain.h"
 
-#define PLUGIN_VERSION "0.3.1"
+#define PLUGIN_VERSION "0.3.2"
 
 namespace {
 
@@ -34,6 +35,8 @@ enum {
 enum Listening {
     NOT_STARTED,
     OTHER_BUILD,
+    MARK_PRESENT,
+    NO_DISK,
     NO_EXECUTOR,
     QUEUE_REFUSED,
     QUEUED,
@@ -54,6 +57,7 @@ const unsigned MBAR_PER_STEP = 25;
 const unsigned LOGGED_UPDATES = 20;
 const unsigned RUNNABLE_WORDS = 16;
 const unsigned RUNNABLE_METHODS = 12;
+const unsigned HELD_LOG_SIZE = 2048;
 
 typedef void *(*CurrentProcUnit)();
 typedef void (*Job)(void *object, int, void *runnable);
@@ -70,6 +74,7 @@ bmw::PluginApp *app;
 pthread_t hmi_thread;
 void *executor;
 volatile Listening listening = NOT_STARTED;
+int disk_errno;
 
 // Written on HmiMain's thread only; the page handlers just read them.
 void *rdc_values;
@@ -84,7 +89,12 @@ volatile bool raw_valid;
 unsigned long job_runnable[RUNNABLE_WORDS];
 RunnableMethod job_methods[RUNNABLE_METHODS];
 
-// The hard disk may not be mounted yet when HmiMain starts: then lines are lost.
+pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
+char held_log[HELD_LOG_SIZE];
+unsigned held_length;
+
+// While the hard disk cannot be written, lines are held in memory and written
+// before the next line that can be; what does not fit is lost.
 void log_line(const char *text)
 {
     char line[200];
@@ -92,13 +102,31 @@ void log_line(const char *text)
     clock_gettime(CLOCK_MONOTONIC, &now);
     int length = snprintf(line, sizeof line, "%lu.%03lu %s\n", (unsigned long)now.tv_sec,
                           (unsigned long)(now.tv_nsec / 1000000), text);
+
+    if (length >= (int)sizeof line) {
+        length = sizeof line - 1;
+    }
+
+    pthread_mutex_lock(&log_lock);
     mkdir(LOG_DIR, 0755);
     int fd = open(LOG_FILE, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    bool written = false;
 
     if (fd >= 0) {
-        write(fd, line, length);
+        if (held_length && write(fd, held_log, held_length) == (int)held_length) {
+            held_length = 0;
+        }
+
+        written = held_length == 0 && write(fd, line, length) == length;
         close(fd);
     }
+
+    if (!written && held_length + length <= HELD_LOG_SIZE) {
+        memcpy(held_log + held_length, line, length);
+        held_length += length;
+    }
+
+    pthread_mutex_unlock(&log_lock);
 }
 
 void log_thread(const char *what)
@@ -136,26 +164,36 @@ bool same_build()
 // unit before a stick can help, so a mark on the disk brackets the call: found
 // at the next start, it means the call failed, and it is not made again until
 // the stick installs another version and removes the mark. Without a disk to
-// write it on, the call is not made either.
-bool mark_start()
+// write it on, the call is not made either. NOT_STARTED: the mark is on the
+// disk; anything else is the state to show.
+Listening mark_start()
 {
     mkdir(LOG_DIR, 0755);
 
     if (access(START_MARK, F_OK) == 0) {
         log_line("the last start stopped at the ProcUnit: not asked again");
-        return false;
+        return MARK_PRESENT;
     }
 
     int fd = open(START_MARK, O_WRONLY | O_CREAT | O_EXCL, 0644);
 
     if (fd < 0) {
+        disk_errno = errno;
         log_line("no start mark written: ProcUnit not asked");
-        return false;
+        return NO_DISK;
     }
 
     bool kept = fsync(fd) == 0;
+    disk_errno = kept ? 0 : errno;
     close(fd);
-    return kept;
+
+    if (!kept) {
+        unlink(START_MARK);
+        log_line("start mark not kept on the disk: ProcUnit not asked");
+        return NO_DISK;
+    }
+
+    return NOT_STARTED;
 }
 
 // Runs on the thread that calls create, which is HmiMain's own.
@@ -166,8 +204,10 @@ void find_executor()
         return;
     }
 
-    if (!mark_start()) {
-        listening = NO_EXECUTOR;
+    Listening mark = mark_start();
+
+    if (mark != NOT_STARTED) {
+        listening = mark;
         return;
     }
 
@@ -321,6 +361,13 @@ const char *listening_text()
         return "RDC: not started";
     case OTHER_BUILD:
         return "RDC: other HmiMain build";
+    case MARK_PRESENT:
+        return "RDC: last start failed";
+    case NO_DISK: {
+        static char text[40];
+        snprintf(text, sizeof text, "RDC: no disk at start (%d)", disk_errno);
+        return text;
+    }
     case NO_EXECUTOR:
         return "RDC: no HmiMain executor";
     case QUEUE_REFUSED:
