@@ -22,9 +22,11 @@ so. Its log is `/mnt/hbdebug/rdc/plugin.log`.
 
 Version 0.2 called HmiMain from the page handler and restarted the unit each
 time the page opened: HmiMain keeps its services per thread, and that thread
-has none. Version 0.3, not tried on a car yet, queues the registration to
-HmiMain's own thread through its executor, as the CarPlay plugin does, and
-checks for a service manager before the first call.
+has none. Version 0.3 queues the registration to HmiMain's own thread
+through its executor, as the CarPlay plugin does, and checks for a service
+manager before the first call. Since 0.3.1 (the executor wants a non-null
+object) it works on the car: parked, the page showed 2.05 / 2.10 / 2.20 /
+2.23 bar on 2026-12-16.
 
 ## Layout
 
