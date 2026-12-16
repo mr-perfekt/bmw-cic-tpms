@@ -21,8 +21,9 @@ const unsigned long CURRENT_PROC_UNIT = 0x08D5B544;
 const unsigned EXECUTOR_OFFSET = 0x3C8;
 const unsigned long EXECUTOR_VTABLE = 0x0922C14C;
 
-// int (void *executor, void *tag, void (*job)(void *tag, int, void *runnable),
-// 0, void *runnable): queues job to run on the ProcUnit's thread; -1 if refused.
+// int (void *executor, void *object, void (*job)(void *object, int, void *runnable),
+// 0, void *runnable): queues job to run on the ProcUnit's thread. Object, job
+// and runnable must not be 0 ("pObject && pMethod && pRunnable"), else -1.
 const unsigned long EXECUTOR_ADD = 0x08D5E9C0;
 
 // void *(): the calling thread's service manager, 0 if it has none.

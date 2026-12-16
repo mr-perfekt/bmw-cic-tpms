@@ -15,7 +15,7 @@
 #include "framework.h"
 #include "hmimain.h"
 
-#define PLUGIN_VERSION "0.3"
+#define PLUGIN_VERSION "0.3.1"
 
 namespace {
 
@@ -56,8 +56,8 @@ const unsigned RUNNABLE_WORDS = 16;
 const unsigned RUNNABLE_METHODS = 12;
 
 typedef void *(*CurrentProcUnit)();
-typedef void (*Job)(void *tag, int, void *runnable);
-typedef int (*ExecutorAdd)(void *executor, void *tag, Job job, int zero, void *runnable);
+typedef void (*Job)(void *object, int, void *runnable);
+typedef int (*ExecutorAdd)(void *executor, void *object, Job job, int zero, void *runnable);
 typedef void *(*ServiceManager)();
 typedef void *(*VehicleService)(unsigned instance);
 typedef void (*DelegateTarget)(void *self);
@@ -290,7 +290,7 @@ void start_listening()
     job_runnable[0] = (unsigned long)job_methods;
     listening = QUEUED;
     log_line("queueing the listener job");
-    int id = ((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, 0, &listen_job, 0, job_runnable);
+    int id = ((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &listen_job, 0, job_runnable);
     char text[40];
     snprintf(text, sizeof text, "queued: %d", id);
     log_line(text);
