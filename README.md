@@ -35,7 +35,9 @@ All of it for E-series cars, which have no stock tyre pressure display.
 1. **1.0, the minimum: a menu entry with the four pressures.** 0.4 brings
    0.3.2's start-up reasons, values that update on the page by themselves
    (Refresh stays until that is seen while driving) and a plain status line
-   instead of the raw bytes. Before 1.0: the wheel order checked on the car
+   instead of the raw bytes, and the pressure unit the driver set in the
+   CIC (bar, kPa or psi): HmiMain gives plugins `mmi.units`, whose
+   `airPressure` is that setting. Before 1.0: the wheel order checked on the car
    (let one tyre down a little), install and remove sticks, a licence.
 2. **The stock vehicle status screen.** The pressures in the text fields the
    stock tyre display uses (`CPeerL6VehicleCheckRDC`), as on cars that have
