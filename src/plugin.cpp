@@ -31,7 +31,8 @@ enum {
     MODEL_FRONT_LEFT = 21,
     MODEL_FRONT_RIGHT = 22,
     MODEL_REAR_LEFT = 23,
-    MODEL_REAR_RIGHT = 24
+    MODEL_REAR_RIGHT = 24,
+    DATA_UNITS = 40
 };
 
 enum Listening {
@@ -60,6 +61,7 @@ const unsigned LOGGED_UPDATES = 20;
 const unsigned RUNNABLE_WORDS = 16;
 const unsigned RUNNABLE_METHODS = 12;
 const unsigned HELD_LOG_SIZE = 2048;
+const char AIR_PRESSURE_KEY[] = "\"airPressure\":";
 
 typedef void *(*CurrentProcUnit)();
 typedef void (*Job)(void *object, int, void *runnable);
@@ -87,6 +89,12 @@ unsigned char raw[RAW_SIZE];
 bool raw_valid;
 volatile bool page_queued;
 bool page_refused_logged;
+
+// The driver's unit for tyre pressures, as mmi.units gives it; -1 until it
+// arrives. What each code means is not known yet: only logged for now.
+volatile int pressure_unit = -1;
+bool units_active;
+char units_seen[200];
 
 // The executor takes a runnable object along with the job and calls methods
 // on it; ours do nothing.
@@ -457,9 +465,53 @@ void show_page()
     app->updateModel(MODEL_STATUS, status);
 }
 
+// HmiMain sends the units the driver set in the CIC as JSON:
+// {"units":{"airPressure":%d,"consumption":%d,...}}.
+bool on_units(void *, const bmw::Parcel &parcel)
+{
+    bmw::BasicString<unsigned short> text;
+    const unsigned short *wide = parcel.readWString(text) ? text.c_str() : 0;
+    char ascii[sizeof units_seen];
+    unsigned length = 0;
+
+    for (; wide && wide[length] && length + 1 < sizeof ascii; length++) {
+        ascii[length] = wide[length] < 0x80 ? (char)wide[length] : '?';
+    }
+
+    ascii[length] = 0;
+
+    if (!wide) {
+        log_line("units: not readable");
+        return true;
+    }
+
+    if (strcmp(ascii, units_seen) != 0) {
+        memcpy(units_seen, ascii, sizeof units_seen);
+        char line[sizeof units_seen + 20];
+        snprintf(line, sizeof line, "units: %s", ascii);
+        log_line(line);
+    }
+
+    const char *field = strstr(ascii, AIR_PRESSURE_KEY);
+    int code;
+
+    if (field && sscanf(field + sizeof AIR_PRESSURE_KEY - 1, "%d", &code) == 1) {
+        pressure_unit = code;
+    }
+
+    return true;
+}
+
 bool on_focus(void *, const bmw::Parcel &)
 {
     log_thread("page focus");
+
+    if (!units_active) {
+        units_active = true;
+        app->activateDataUpdate(DATA_UNITS, true);
+        log_line("units requested");
+    }
+
     start_listening();
     request_page();
     return true;
@@ -489,6 +541,8 @@ extern "C" void *tyre_create(bmw::IDispatcher &dispatcher, const char *name,
     app->addHandler(ACTION_REFRESH, refresh);
     bmw::ParcelHandler focus = {app, &on_focus};
     app->addHandler(PAGE_MAIN, EVENT_FOCUS, focus);
+    bmw::ParcelHandler units = {app, &on_units};
+    app->addDataUpdateHandler(DATA_UNITS, units);
     find_executor();
     show_page();
     log_line("ready");

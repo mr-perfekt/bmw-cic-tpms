@@ -11,6 +11,7 @@
       <raDataModel id="22" />
       <raDataModel id="23" />
       <raDataModel id="24" />
+      <raDataRequestModel id="40" modelType="mmi.units" />
     </models>
     <hmiStates>
       <hmiState id="10" text="Tyre pressure">

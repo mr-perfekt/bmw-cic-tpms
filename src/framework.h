@@ -9,7 +9,6 @@ namespace bmw {
 
 class IDispatcher;
 class Bundle;
-class Parcel;
 
 // One pointer in the library (its constructors write only offset 0).
 template <class T> class BasicString {
@@ -20,6 +19,24 @@ public:
 
 private:
     T *data_;
+};
+
+// The UTF-16 text a data model delivers. Only made on the stack, so it
+// reserves more than the one pointer, as the CarPlay plugin does.
+template <> class BasicString<unsigned short> {
+public:
+    BasicString();
+    ~BasicString();
+    const unsigned short *c_str() const;
+
+private:
+    unsigned short *data_;
+    unsigned spare_[3];
+};
+
+class Parcel {
+public:
+    bool readWString(BasicString<unsigned short> &text) const;
 };
 
 // The library calls function(object, argument).
@@ -42,6 +59,11 @@ public:
 
     // Text for an raDataModel of the description.
     void updateModel(unsigned id, const char *text);
+
+    // An raDataRequestModel of the description: its handler gets the data
+    // as text, once delivery is activated.
+    void addDataUpdateHandler(unsigned id, const ParcelHandler &handler);
+    void activateDataUpdate(unsigned id, bool active);
 
 private:
     // The library's object is smaller (its constructor writes up to about
