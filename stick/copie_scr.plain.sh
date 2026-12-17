@@ -42,6 +42,7 @@ PLUGIN_LOG=/mnt/hbdebug/rdc/plugin.log
 START_MARK=/mnt/hbdebug/rdc/start.mark
 CORES=/mnt/hbdebug/core
 CODING=RDCCODING.TXT
+EEPROM=RDCEEPROM
 RESTART=0
 
 flush() { sync 2>/dev/null; /bin/sync 2>/dev/null; }
@@ -88,6 +89,13 @@ read_coding() {
     if [ ! -f "$USB/$CODING" ]; then
         coding get > "$USB/$CODING" 2>&1
         ls -l "$USB/$CODING"
+    fi
+
+    # The raw coding blocks and their signature, to learn at the desk what the signature covers.
+    ls -lR /dev/eeprom/Coding 2>&1
+    if [ ! -d "$USB/$EEPROM" ]; then
+        cp -R /dev/eeprom/Coding "$USB/$EEPROM" 2>&1
+        ls -lR "$USB/$EEPROM" 2>&1
     fi
 }
 
