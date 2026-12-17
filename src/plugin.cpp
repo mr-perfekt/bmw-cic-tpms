@@ -18,7 +18,7 @@
 #include "framework.h"
 #include "hmimain.h"
 
-#define PLUGIN_VERSION "0.4"
+#define PLUGIN_VERSION "0.5"
 
 namespace {
 
@@ -87,8 +87,9 @@ bool delegate_target_built;
 volatile unsigned updates;
 unsigned char raw[RAW_SIZE];
 bool raw_valid;
-volatile bool page_queued;
-bool page_refused_logged;
+volatile bool job_queued;
+bool queued_logged;
+bool refused_logged;
 
 // The driver's unit for tyre pressures, as mmi.units gives it; -1 until it
 // arrives. What each code means is not known yet: only logged for now.
@@ -273,40 +274,7 @@ bool take_values()
 }
 
 void show_page();
-
-void page_job(void *, int, void *)
-{
-    page_queued = false;
-    show_page();
-}
-
-// From any thread: the page is written on HmiMain's thread, by a job queued
-// behind whatever runs there now. Without the executor, or when it refuses the
-// job, it is written here, as before 0.4.
-void request_page()
-{
-    if (!executor) {
-        show_page();
-        return;
-    }
-
-    if (page_queued) {
-        return;
-    }
-
-    page_queued = true;
-
-    if (((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &page_job, 0, job_runnable) == -1) {
-        page_queued = false;
-
-        if (!page_refused_logged) {
-            page_refused_logged = true;
-            log_line("page update refused by the executor: written directly");
-        }
-
-        show_page();
-    }
-}
+void request_page();
 
 // Called by HmiMain when CRDCValues receives a message.
 void on_rdc_values(void *, void *)
@@ -330,7 +298,7 @@ void on_rdc_values(void *, void *)
     }
 }
 
-void listen_job(void *, int, void *runnable)
+void listen(void *runnable)
 {
     log_thread("listener job");
 
@@ -374,24 +342,59 @@ void listen_job(void *, int, void *runnable)
     snprintf(text, sizeof text, "listener on %p: %d", property, added);
     log_raw(text);
     listening = added ? LISTENING : REFUSED;
-    show_page();
 }
 
-void start_listening()
+// The executor keeps the job in the runnable it is given, so one runnable holds
+// one job: 0.4 queued the page job into the runnable that still held the
+// listener job, and the listener never ran. So there is one job, which
+// registers the listener while it is due and then writes the page.
+void hmi_job(void *, int, void *runnable)
 {
-    if (listening != NOT_STARTED) {
+    if (listening == QUEUED) {
+        listen(runnable);
+    }
+
+    show_page();
+    job_queued = false;
+}
+
+// From any thread: the job runs on HmiMain's thread, behind whatever runs
+// there now. Without the executor, or when it refuses the job, the page is
+// written here, as before 0.4.
+void request_page()
+{
+    if (!executor) {
+        show_page();
         return;
     }
 
-    listening = QUEUED;
-    log_line("queueing the listener job");
-    int id = ((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &listen_job, 0, job_runnable);
-    char text[40];
-    snprintf(text, sizeof text, "queued: %d", id);
-    log_line(text);
+    if (job_queued) {
+        return;
+    }
+
+    job_queued = true;
+    int id = ((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &hmi_job, 0, job_runnable);
+
+    if (listening == QUEUED && !queued_logged) {
+        queued_logged = true;
+        char text[40];
+        snprintf(text, sizeof text, "queued: %d", id);
+        log_line(text);
+    }
 
     if (id == -1) {
-        listening = QUEUE_REFUSED;
+        job_queued = false;
+
+        if (listening == QUEUED) {
+            listening = QUEUE_REFUSED;
+        }
+
+        if (!refused_logged) {
+            refused_logged = true;
+            log_line("job refused by the executor: page written directly");
+        }
+
+        show_page();
     }
 }
 
@@ -512,7 +515,11 @@ bool on_focus(void *, const bmw::Parcel &)
         log_line("units requested");
     }
 
-    start_listening();
+    if (listening == NOT_STARTED && executor) {
+        listening = QUEUED;
+        log_line("queueing the listener job");
+    }
+
     request_page();
     return true;
 }
