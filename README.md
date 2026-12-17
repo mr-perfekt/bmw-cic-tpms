@@ -8,15 +8,17 @@ gets the four pressures on the bus but only ever shows warnings. This is a
 plugin for HmiMain, the CIC's user interface, that shows them on a page of its
 own in the vehicle information menu.
 
+![The plugin's page on an E63 with a CIC: four tyre pressures in bar](docs/tyre-pressure-page.jpg)
+
 **Work in progress. There is no release yet.** Use it only if you can bring a
 CIC back on your own: keep the flash backup the stick makes, and have a way to
 write it back.
 
 ## Status
 
-- Runs on the author's car: version 0.3.1 showed the four pressures on
-  2026-12-16. Version 0.4 is being tested: the page updates by itself and
-  the status line is in plain words.
+- Runs on the author's car: version 0.5 fills the page by itself a few
+  seconds after it is opened (2026-12-17, above). The pressures are always in
+  bar for now.
 - HmiMain build `B1107-501-1121A` only (E6x LCI, QNX 6.3.2 on SH4). Before it
   calls into HmiMain, the plugin compares the code at every address it uses
   with the bytes in `src/hmimain.h`; on any other build it calls nothing and
