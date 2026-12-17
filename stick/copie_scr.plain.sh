@@ -26,6 +26,10 @@
 #
 # A new version removes the plugin's start mark (src/plugin.cpp, mark_start),
 # so that it tries the one start-up call into HmiMain again.
+#
+# The unit's coding is only read, with its own codingtool: REMOTE_HMI, which
+# plugins need, on every run into RDCLOG.TXT, and the whole coding once into
+# RDCCODING.TXT (keep it private). Each call is stopped after 20 s.
 PATH=/bin:/usr/bin:/sbin:/usr/sbin:/opt/bin:/mnt/EFS_RO/opt/bin:/mnt/EFS_RO/bin:/proc/boot
 export PATH
 USB=/fs/usb0
@@ -37,6 +41,7 @@ BACKUP=RDCBACKUP
 PLUGIN_LOG=/mnt/hbdebug/rdc/plugin.log
 START_MARK=/mnt/hbdebug/rdc/start.mark
 CORES=/mnt/hbdebug/core
+CODING=RDCCODING.TXT
 RESTART=0
 
 flush() { sync 2>/dev/null; /bin/sync 2>/dev/null; }
@@ -48,6 +53,43 @@ exec >> "$USB/RDCLOG.TXT" 2>&1 || exit 80
 echo "== tyre pressure plugin stick, at $USB"
 date
 pidin info 2>&1 | head -4
+
+# Runs codingtool with the arguments given, ended after 20 s. No arithmetic or
+# kill -0 (not sure on the unit's shell): a file marks the end.
+coding() {
+    DONE=/tmp/rdc_coding.done
+    rm -f $DONE
+    ( codingtool "$@"; echo > $DONE ) &
+
+    for N in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+        [ -f $DONE ] && break
+        sleep 1
+    done
+
+    if [ ! -f $DONE ]; then
+        slay -f codingtool > /dev/null 2>&1
+        echo "codingtool $* did not end in 20 s: ended" >&2
+    fi
+
+    rm -f $DONE
+}
+
+read_coding() {
+    if ! whence codingtool > /dev/null; then
+        echo "no codingtool on this unit"
+        return
+    fi
+
+    ls -l $(whence codingtool)
+    echo "coding, read only:"
+    coding get gHMI fREMOTE_HMI 2>&1
+    coding list gHMI fREMOTE_HMI 2>&1
+
+    if [ ! -f "$USB/$CODING" ]; then
+        coding get > "$USB/$CODING" 2>&1
+        ls -l "$USB/$CODING"
+    fi
+}
 
 backup_flash() {
     if [ -f "$USB/$BACKUP/fs0.img" ]; then
@@ -127,6 +169,8 @@ remove_files() {
     RESTART=1
     readonly_again
 }
+
+read_coding
 
 if [ -f "$USB/REMOVE.TXT" ]; then
     remove_files

@@ -4,6 +4,8 @@
 // listener is registered when the page is first opened, never at start-up, so
 // a fault there cannot keep the unit restarting; the registration runs on
 // HmiMain's own thread, queued there through its executor (src/hmimain.h).
+// The page is written on that thread too, by a queued job, whenever the
+// values change: one thread for every update, as the CarPlay plugin does.
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -16,7 +18,7 @@
 #include "framework.h"
 #include "hmimain.h"
 
-#define PLUGIN_VERSION "0.3.2"
+#define PLUGIN_VERSION "0.4"
 
 namespace {
 
@@ -76,13 +78,15 @@ void *executor;
 volatile Listening listening = NOT_STARTED;
 int disk_errno;
 
-// Written on HmiMain's thread only; the page handlers just read them.
+// Written and read on HmiMain's thread only.
 void *rdc_values;
 unsigned long delegate_target[hmimain::DELEGATE_TARGET_WORDS];
 bool delegate_target_built;
 volatile unsigned updates;
 unsigned char raw[RAW_SIZE];
-volatile bool raw_valid;
+bool raw_valid;
+volatile bool page_queued;
+bool page_refused_logged;
 
 // The executor takes a runnable object along with the job and calls methods
 // on it; ours do nothing.
@@ -196,6 +200,10 @@ Listening mark_start()
     return NOT_STARTED;
 }
 
+void runnable_method(void *)
+{
+}
+
 // Runs on the thread that calls create, which is HmiMain's own.
 void find_executor()
 {
@@ -224,6 +232,11 @@ void find_executor()
         return;
     }
 
+    for (unsigned i = 0; i < RUNNABLE_METHODS; i++) {
+        job_methods[i] = &runnable_method;
+    }
+
+    job_runnable[0] = (unsigned long)job_methods;
     hmi_thread = pthread_self();
     executor = candidate;
     char text[80];
@@ -231,15 +244,16 @@ void find_executor()
     log_line(text);
 }
 
-// HmiMain's thread only. True when the bytes changed.
+// HmiMain's thread only. True when the bytes or their validity changed.
 bool take_values()
 {
     unsigned char now[RAW_SIZE];
     bool valid = ((PropertyValid)hmimain::PROPERTY_VALID)(rdc_values) != 0;
 
     if (!valid) {
+        bool was_valid = raw_valid;
         raw_valid = false;
-        return false;
+        return was_valid;
     }
 
     memcpy(now, (const unsigned char *)rdc_values + hmimain::RDC_FIELD, 2);
@@ -250,8 +264,43 @@ bool take_values()
     return changed;
 }
 
-// Called by HmiMain when CRDCValues receives a message. It only keeps the
-// bytes: the page shows them when it is opened or Refresh is pressed.
+void show_page();
+
+void page_job(void *, int, void *)
+{
+    page_queued = false;
+    show_page();
+}
+
+// From any thread: the page is written on HmiMain's thread, by a job queued
+// behind whatever runs there now. Without the executor, or when it refuses the
+// job, it is written here, as before 0.4.
+void request_page()
+{
+    if (!executor) {
+        show_page();
+        return;
+    }
+
+    if (page_queued) {
+        return;
+    }
+
+    page_queued = true;
+
+    if (((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &page_job, 0, job_runnable) == -1) {
+        page_queued = false;
+
+        if (!page_refused_logged) {
+            page_refused_logged = true;
+            log_line("page update refused by the executor: written directly");
+        }
+
+        show_page();
+    }
+}
+
+// Called by HmiMain when CRDCValues receives a message.
 void on_rdc_values(void *, void *)
 {
     updates++;
@@ -260,10 +309,16 @@ void on_rdc_values(void *, void *)
         log_thread("first update");
     }
 
-    if (take_values() || updates <= LOGGED_UPDATES) {
+    bool changed = take_values();
+
+    if (changed || updates <= LOGGED_UPDATES) {
         char text[40];
         snprintf(text, sizeof text, "update %u", updates);
         log_raw(text);
+    }
+
+    if (changed) {
+        request_page();
     }
 }
 
@@ -311,10 +366,7 @@ void listen_job(void *, int, void *runnable)
     snprintf(text, sizeof text, "listener on %p: %d", property, added);
     log_raw(text);
     listening = added ? LISTENING : REFUSED;
-}
-
-void runnable_method(void *)
-{
+    show_page();
 }
 
 void start_listening()
@@ -323,11 +375,6 @@ void start_listening()
         return;
     }
 
-    for (unsigned i = 0; i < RUNNABLE_METHODS; i++) {
-        job_methods[i] = &runnable_method;
-    }
-
-    job_runnable[0] = (unsigned long)job_methods;
     listening = QUEUED;
     log_line("queueing the listener job");
     int id = ((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &listen_job, 0, job_runnable);
@@ -373,7 +420,7 @@ const char *listening_text()
     case QUEUE_REFUSED:
         return "RDC: queue refused";
     case QUEUED:
-        return "RDC: starting, press Refresh";
+        return "RDC: starting";
     case WRONG_THREAD:
         return "RDC: job on another thread";
     case NO_SERVICES:
@@ -389,24 +436,22 @@ const char *listening_text()
     }
 }
 
+// HmiMain's thread, or any thread while there is no executor (request_page).
 void show_page()
 {
-    unsigned char shown[RAW_SIZE];
-    memcpy(shown, raw, RAW_SIZE);
     bool valid = raw_valid;
-    show_pressure(MODEL_FRONT_LEFT, "Front left", shown[2], valid);
-    show_pressure(MODEL_FRONT_RIGHT, "Front right", shown[3], valid);
-    show_pressure(MODEL_REAR_LEFT, "Rear left", shown[4], valid);
-    show_pressure(MODEL_REAR_RIGHT, "Rear right", shown[5], valid);
-    char status[60];
+    show_pressure(MODEL_FRONT_LEFT, "Front left", raw[2], valid);
+    show_pressure(MODEL_FRONT_RIGHT, "Front right", raw[3], valid);
+    show_pressure(MODEL_REAR_LEFT, "Rear left", raw[4], valid);
+    show_pressure(MODEL_REAR_RIGHT, "Rear right", raw[5], valid);
+    const char *status = "";
 
     if (listening != LISTENING) {
-        snprintf(status, sizeof status, "%s", listening_text());
+        status = listening_text();
     } else if (!valid) {
-        snprintf(status, sizeof status, "RDC %u: no value yet", updates);
-    } else {
-        snprintf(status, sizeof status, "RDC %u: %02X%02X %02X %02X %02X %02X %02X", updates, shown[0], shown[1],
-                 shown[2], shown[3], shown[4], shown[5], shown[6]);
+        status = "Waiting for the tyre pressure monitor";
+    } else if (raw[2] == NO_PRESSURE && raw[3] == NO_PRESSURE && raw[4] == NO_PRESSURE && raw[5] == NO_PRESSURE) {
+        status = "No pressures from the sensors yet";
     }
 
     app->updateModel(MODEL_STATUS, status);
@@ -416,14 +461,14 @@ bool on_focus(void *, const bmw::Parcel &)
 {
     log_thread("page focus");
     start_listening();
-    show_page();
+    request_page();
     return true;
 }
 
 bool on_refresh(void *, const bmw::Parcel &)
 {
     log_line("refresh");
-    show_page();
+    request_page();
     return true;
 }
 
