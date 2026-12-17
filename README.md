@@ -1,58 +1,43 @@
-# Tyre pressure plugin for the BMW CIC
+# bmw-cic-tpms
 
-A plugin for HmiMain, the user interface of the BMW CIC head unit, that shows
-the four tyre pressures of the tyre pressure monitor (RDC) on a page of its
-own. Written for HmiMain `B1107-501-1121A` (E60 LCI build), QNX 6.3.2 on SH4.
+Tyre pressures on E-series BMWs with the CIC head unit.
 
-Plugins load only with `REMOTE_HMI` coded active in the CIC.
+E-series cars never show the tyre pressures, not even with the tyre pressure
+monitor (RDC) fitted at the factory, as on US cars, or retrofitted: the CIC
+gets the four pressures on the bus but only ever shows warnings. This is a
+plugin for HmiMain, the CIC's user interface, that shows them on a page of its
+own in the vehicle information menu.
+
+**Work in progress. There is no release yet.** Use it only if you can bring a
+CIC back on your own: keep the flash backup the stick makes, and have a way to
+write it back.
 
 ## Status
 
-Stage 1 works on the author's E63 (2026-12-15): the entry is the last one of
-the vehicle information menu (`applicationType="VehicleInformation"`), and
-every page opening and press of Refresh reaches the plugin.
-
-Stage 2: when the page is first opened, the plugin registers a listener on
-HmiMain's `CRDCValues` property, which the CIC fills from the tyre pressure
-monitor's bus message `0x31C`, and shows the pressures, 25 mbar per step. The
-status line shows the update count and the seven raw bytes. Before calling
-into HmiMain the plugin compares the code at every address it uses with the
-bytes in `src/hmimain.h`; on another HmiMain build it calls nothing and says
-so. Its log is `/mnt/hbdebug/rdc/plugin.log`.
-
-Version 0.2 called HmiMain from the page handler and restarted the unit each
-time the page opened: HmiMain keeps its services per thread, and that thread
-has none. Version 0.3 queues the registration to HmiMain's own thread
-through its executor, as the CarPlay plugin does, and checks for a service
-manager before the first call. Since 0.3.1 (the executor wants a non-null
-object) it works on the car: parked, the page showed 2.05 / 2.10 / 2.20 /
-2.23 bar on 2026-12-16.
+- Runs on the author's car: version 0.3.1 showed the four pressures on
+  2026-12-16. Version 0.4 is being tested: the page updates by itself and
+  the status line is in plain words.
+- HmiMain build `B1107-501-1121A` only (E6x LCI, QNX 6.3.2 on SH4). Before it
+  calls into HmiMain, the plugin compares the code at every address it uses
+  with the bytes in `src/hmimain.h`; on any other build it calls nothing and
+  the page says "RDC: other HmiMain build".
+- Plugins load only with `REMOTE_HMI` coded active in the CIC. Code it with
+  NCS Expert. Coding the CIC again later puts it back to its default unless
+  it is in your manual changes (FSW/PSW).
+- The pressures come from the RDC unit's bus message `0x31C`. Tested with the
+  third-generation unit (RDC LC). The second generation (RDC60/RDC72, US
+  cars) fills `0x31C` the same way in its firmware; not tried on a car yet.
 
 ## Plan
 
-All of it for E-series cars, which have no stock tyre pressure display.
-
-1. **1.0, the minimum: a menu entry with the four pressures.** 0.4 brings
-   0.3.2's start-up reasons, values that update on the page by themselves
-   (Refresh stays until that is seen while driving) and a plain status line
-   instead of the raw bytes, and the pressure unit the driver set in the
-   CIC (bar, kPa or psi): HmiMain gives plugins `mmi.units`, whose
-   `airPressure` is that setting. The install stick also codes `REMOTE_HMI` active
-   when it is not, with the CIC's own `codingtool` and after saving the
-   coding to the stick, so nothing else has to be done to the car. It checks
-   that on every run, also when the plugin is already installed: coding the
-   CIC again with NCS Expert puts `REMOTE_HMI` back to its default unless it
-   is among the manual changes (FSW/PSW), and then plugins stop showing in
-   the menu until the stick is put in once more. The remove stick is a
-   separate one and leaves `REMOTE_HMI` as it is: other plugins need it too. Before 1.0: the wheel order checked
-   on the car (let one tyre down a little), install and remove sticks, a
-   licence.
-2. **The stock vehicle status screen.** The pressures in the text fields the
-   stock tyre display uses (`CPeerL6VehicleCheckRDC`), as on cars that have
-   it from the factory.
-3. **Temperatures.** They are not in `0x31C`; the RDC unit gives them in its
-   diagnosis data blocks, to be read from inside the CIC through its
-   diagnosis path.
+1. **1.0:** the page with the four pressures in the unit set in the CIC (bar,
+   kPa or psi), the texts in the CIC's language, install and remove sticks.
+2. **More CIC builds:** find the same functions in other HmiMain builds, by
+   exported names where HmiMain has them and by code patterns where not.
+3. **The stock vehicle status screen:** the pressures in the fields the stock
+   tyre display has (`CPeerL6VehicleCheckRDC`).
+4. **Temperatures**, where the RDC unit gives them: not in `0x31C`, but in
+   its diagnosis data, to be read from inside the CIC.
 
 ## Layout
 
@@ -93,7 +78,9 @@ stick/make-stick.sh /Volumes/STICK remove    # removes it
 Insert it with the CIC running. Before the first install the script copies
 the whole flash, `/dev/fs0` (128 MB), to `RDCBACKUP/fs0.img` on the stick, and
 installs nothing without that copy: with a programmer it restores the unit.
-It holds the owner's data, so keep it private. Then the script writes the
+It also saves the car's coding once, as `RDCCODING.TXT` and the raw blocks in
+`RDCEEPROM/`. All of these hold the car's data, the VIN among it: keep them
+private and do not attach them to public reports. Then the script writes the
 files to `/mnt/EFS_RO/Hmi/data/ro/Plugins/RDC` and restarts the unit when
 something changed. Its report is `RDCLOG.TXT` on the stick; the plugin's own log
 (`/mnt/hbdebug/rdc/plugin.log`) is copied to `RDCPLUGIN.TXT` on every run.
@@ -107,4 +94,4 @@ riskier will wait until its page is opened.
 
 ## Licence
 
-Not chosen yet.
+GPL-3.0, see `LICENSE`.
