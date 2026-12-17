@@ -44,7 +44,7 @@ All of it for E-series cars, which have no stock tyre pressure display.
    CIC again with NCS Expert puts `REMOTE_HMI` back to its default unless it
    is among the manual changes (FSW/PSW), and then plugins stop showing in
    the menu until the stick is put in once more. The remove stick is a
-   separate one. Before 1.0: the wheel order checked
+   separate one and leaves `REMOTE_HMI` as it is: other plugins need it too. Before 1.0: the wheel order checked
    on the car (let one tyre down a little), install and remove sticks, a
    licence.
 2. **The stock vehicle status screen.** The pressures in the text fields the
