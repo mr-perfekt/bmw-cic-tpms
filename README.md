@@ -39,8 +39,12 @@ All of it for E-series cars, which have no stock tyre pressure display.
    CIC (bar, kPa or psi): HmiMain gives plugins `mmi.units`, whose
    `airPressure` is that setting. The install stick also codes `REMOTE_HMI` active
    when it is not, with the CIC's own `codingtool` and after saving the
-   coding to the stick, so nothing else has to be done to the car; the
-   remove stick puts the old value back. Before 1.0: the wheel order checked
+   coding to the stick, so nothing else has to be done to the car. It checks
+   that on every run, also when the plugin is already installed: coding the
+   CIC again with NCS Expert puts `REMOTE_HMI` back to its default unless it
+   is among the manual changes (FSW/PSW), and then plugins stop showing in
+   the menu until the stick is put in once more. The remove stick is a
+   separate one. Before 1.0: the wheel order checked
    on the car (let one tyre down a little), install and remove sticks, a
    licence.
 2. **The stock vehicle status screen.** The pressures in the text fields the
