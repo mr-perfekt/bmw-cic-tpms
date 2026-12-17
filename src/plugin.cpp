@@ -18,7 +18,7 @@
 #include "framework.h"
 #include "hmimain.h"
 
-#define PLUGIN_VERSION "0.5"
+#define PLUGIN_VERSION "0.6"
 
 namespace {
 
@@ -61,13 +61,12 @@ const unsigned LOGGED_UPDATES = 20;
 const unsigned RUNNABLE_WORDS = 16;
 const unsigned RUNNABLE_METHODS = 12;
 const unsigned HELD_LOG_SIZE = 2048;
-const char AIR_PRESSURE_KEY[] = "\"airPressure\":";
 
 typedef void *(*CurrentProcUnit)();
 typedef void (*Job)(void *object, int, void *runnable);
 typedef int (*ExecutorAdd)(void *executor, void *object, Job job, int zero, void *runnable);
 typedef void *(*ServiceManager)();
-typedef void *(*VehicleService)(unsigned instance);
+typedef void *(*ServiceObject)(unsigned instance);
 typedef void (*DelegateTarget)(void *self);
 typedef void (*PropertyCallback)(void *, void *);
 typedef int (*AddPropertyListener)(void *property, void *target, PropertyCallback callback, unsigned zero);
@@ -91,9 +90,18 @@ volatile bool job_queued;
 bool queued_logged;
 bool refused_logged;
 
-// The driver's unit for tyre pressures, as mmi.units gives it; -1 until it
-// arrives. What each code means is not known yet: only logged for now.
-volatile int pressure_unit = -1;
+// The driver's unit for tyre pressures: from the units property, or from the
+// mmi.units data model, which only reports a change. Bar until one arrives.
+enum {
+    UNIT_BAR = 1,
+    UNIT_KPA = 2,
+    UNIT_PSI = 3
+};
+
+volatile int pressure_unit = UNIT_BAR;
+void *units_status;
+unsigned long units_target[hmimain::DELEGATE_TARGET_WORDS];
+bool units_target_built;
 bool units_active;
 char units_seen[200];
 
@@ -298,6 +306,56 @@ void on_rdc_values(void *, void *)
     }
 }
 
+// HmiMain's thread only. True when the unit changed.
+bool take_unit()
+{
+    if (!((PropertyValid)hmimain::PROPERTY_VALID)(units_status)) {
+        return false;
+    }
+
+    int unit = *(int *)((char *)units_status + hmimain::UNITS_PRESSURE);
+
+    if (unit == pressure_unit) {
+        return false;
+    }
+
+    char text[40];
+    snprintf(text, sizeof text, "pressure unit %d", unit);
+    log_line(text);
+    pressure_unit = unit;
+    return true;
+}
+
+void on_units_status(void *, void *)
+{
+    if (take_unit()) {
+        request_page();
+    }
+}
+
+// HmiMain's thread only. Without the units property the page stays in bar
+// until mmi.units reports a change.
+void listen_units(char *mmi)
+{
+    void *property = mmi + hmimain::UNITS_MEMBER;
+
+    if (*(unsigned long *)property != hmimain::UNITS_VTABLE) {
+        char text[80];
+        snprintf(text, sizeof text, "units member has %08lX, not CNewCurrentUnits", *(unsigned long *)property);
+        log_line(text);
+        return;
+    }
+
+    units_status = property;
+    ((DelegateTarget)hmimain::DELEGATE_TARGET)(units_target);
+    units_target_built = true;
+    int added = ((AddPropertyListener)hmimain::ADD_PROPERTY_LISTENER)(property, units_target, &on_units_status, 0);
+    take_unit();
+    char text[60];
+    snprintf(text, sizeof text, "units listener: %d, unit %d", added, pressure_unit);
+    log_line(text);
+}
+
 void listen(void *runnable)
 {
     log_thread("listener job");
@@ -314,7 +372,7 @@ void listen(void *runnable)
     }
 
     log_line("asking for the vehicle service");
-    char *vehicle = (char *)((VehicleService)hmimain::VEHICLE_SERVICE)(0);
+    char *vehicle = (char *)((ServiceObject)hmimain::VEHICLE_SERVICE)(0);
 
     if (!vehicle) {
         log_line("no vehicle service");
@@ -342,6 +400,14 @@ void listen(void *runnable)
     snprintf(text, sizeof text, "listener on %p: %d", property, added);
     log_raw(text);
     listening = added ? LISTENING : REFUSED;
+    log_line("asking for the man-machine interface service");
+    char *mmi = (char *)((ServiceObject)hmimain::MMI_SERVICE)(0);
+
+    if (mmi) {
+        listen_units(mmi);
+    } else {
+        log_line("no man-machine interface service");
+    }
 }
 
 // The executor keeps the job in the runnable it is given, so one runnable holds
@@ -402,10 +468,20 @@ void show_pressure(unsigned model, const char *wheel, unsigned char value, bool 
 {
     char text[40];
 
+    int unit = pressure_unit;
+    const char *name = unit == UNIT_KPA ? "kPa" : unit == UNIT_PSI ? "psi" : "bar";
+    unsigned mbar = value * MBAR_PER_STEP;
+
     if (!valid || value == NO_PRESSURE) {
-        snprintf(text, sizeof text, "%s: -- bar", wheel);
+        snprintf(text, sizeof text, "%s: -- %s", wheel, name);
+    } else if (unit == UNIT_KPA) {
+        snprintf(text, sizeof text, "%s: %u kPa", wheel, (mbar + 5) / 10);
+    } else if (unit == UNIT_PSI) {
+        // 1 mbar = 0.0145038 psi; in tenths of a psi.
+        unsigned tenths = (mbar * 145038 + 500000) / 1000000;
+        snprintf(text, sizeof text, "%s: %u.%u psi", wheel, tenths / 10, tenths % 10);
     } else {
-        unsigned centibar = (value * MBAR_PER_STEP + 5) / 10;
+        unsigned centibar = (mbar + 5) / 10;
         snprintf(text, sizeof text, "%s: %u.%02u bar", wheel, centibar / 100, centibar % 100);
     }
 
@@ -468,8 +544,8 @@ void show_page()
     app->updateModel(MODEL_STATUS, status);
 }
 
-// HmiMain sends the units the driver set in the CIC as JSON:
-// {"units":{"airPressure":%d,"consumption":%d,...}}.
+// mmi.units: seven numbers, "1,2,1,3,1,1,1", the fourth the pressure unit.
+// HmiMain sends them only when the driver changes a unit.
 bool on_units(void *, const bmw::Parcel &parcel)
 {
     bmw::BasicString<unsigned short> text;
@@ -495,11 +571,11 @@ bool on_units(void *, const bmw::Parcel &parcel)
         log_line(line);
     }
 
-    const char *field = strstr(ascii, AIR_PRESSURE_KEY);
     int code;
 
-    if (field && sscanf(field + sizeof AIR_PRESSURE_KEY - 1, "%d", &code) == 1) {
+    if (sscanf(ascii, "%*d,%*d,%*d,%d", &code) == 1 && code != pressure_unit) {
         pressure_unit = code;
+        request_page();
     }
 
     return true;
@@ -564,6 +640,11 @@ extern "C" void tyre_destroy(void *plugin)
     if (delegate_target_built && pthread_equal(pthread_self(), hmi_thread)) {
         ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(delegate_target);
         delegate_target_built = false;
+    }
+
+    if (units_target_built && pthread_equal(pthread_self(), hmi_thread)) {
+        ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(units_target);
+        units_target_built = false;
     }
 
     delete static_cast<bmw::PluginApp *>(plugin);
