@@ -24,8 +24,8 @@
 # dumper writes a core file of every crashing process to /mnt/hbdebug/core;
 # HmiMain's are copied to RDCCORE/ on the stick, each once, for a debugger.
 #
-# A new version removes the plugin's start mark (src/plugin.cpp, mark_start),
-# so that it tries the one start-up call into HmiMain again.
+# A new version removes the mark of a failed use of the tyre view
+# (src/plugin.cpp, mark_first_use), so that the plugin tries it again.
 #
 # The unit's coding is only read, with its own codingtool: REMOTE_HMI, which
 # plugins need, on every run into RDCLOG.TXT, and the whole coding once into
@@ -39,7 +39,7 @@ DST=$EFS/Hmi/data/ro/Plugins/RDC
 FILES="TyrePressure.so TyrePressure.xml TyrePressure.manifest"
 BACKUP=RDCBACKUP
 PLUGIN_LOG=/mnt/hbdebug/rdc/plugin.log
-START_MARK=/mnt/hbdebug/rdc/start.mark
+SCREEN_MARK=/mnt/hbdebug/rdc/screen.mark
 CORES=/mnt/hbdebug/core
 CODING=RDCCODING.TXT
 EEPROM=RDCEEPROM
@@ -157,8 +157,8 @@ install_files() {
         RESTART=$WAS_THERE
     else
         RESTART=1
-        if [ -f "$START_MARK" ]; then
-            rm -f "$START_MARK" && echo "start mark of the last version removed"
+        if [ -f "$SCREEN_MARK" ]; then
+            rm -f "$SCREEN_MARK" && echo "mark of the last version removed"
         fi
     fi
 
@@ -200,8 +200,8 @@ ls -l "$DST" 2>&1
 df -k $EFS 2>&1
 df -k /mnt/hbdebug 2>&1
 ls -l /mnt/hbdebug/rdc 2>&1
-if [ -f "$START_MARK" ]; then
-    echo "start mark present: a start of the plugin stopped at the ProcUnit"
+if [ -f "$SCREEN_MARK" ]; then
+    echo "mark present: HmiMain ended while the plugin first used the tyre view"
 fi
 
 if [ -f "$PLUGIN_LOG" ]; then

@@ -3,10 +3,9 @@
 // first compares the code at each address with the bytes below and calls
 // nothing if one differs, so another build only loses the pressures.
 //
-// HmiMain keeps its services per thread, and a plugin's page handlers run on a
-// thread that has none: a call from there dereferences 0. So the plugin takes
-// the ProcUnit of the thread that runs create, HmiMain's own, and queues its
-// calls through that ProcUnit's executor, as the CarPlay plugin does.
+// HmiMain keeps its services per thread: a call for one from a thread that has
+// none dereferences 0. So everything here is called on HmiMain's own thread,
+// the one that runs create and calls the stock screen's methods.
 #ifndef TYRE_HMIMAIN_H
 #define TYRE_HMIMAIN_H
 
@@ -36,6 +35,8 @@ const unsigned long VEHICLE_SERVICE = 0x08CC643C;
 // CPxyManMachineInterface *(unsigned instance): its man-machine interface
 // service object, got the same way (service 0x10 in place of 5).
 const unsigned long MMI_SERVICE = 0x08BE9120;
+// As all of HmiMain's own calls: for 0 it makes another object that never gets a value.
+const unsigned MMI_INSTANCE = 1;
 
 // CDelegateTarget(void *self), ~CDelegateTarget(void *self): the object a
 // listener is registered with; destroying it drops its registrations.
@@ -51,20 +52,68 @@ const unsigned long ADD_PROPERTY_LISTENER = 0x082C2130;
 const unsigned long PROPERTY_VALID = 0x08D19E80;
 
 // CPxyVehicle::CRDCValues, gateway function 0x207, fed from 0x31C bytes 2 to 6:
-// a 16-bit field at +124, then five pressure bytes (front left, front right,
+// five pressure bytes (front left, front right,
 // rear left, rear right, spare) at +126, each 25 mbar gauge, 0xFF for none.
 const unsigned RDC_VALUES_MEMBER = 0x838;
 const unsigned long RDC_VALUES_VTABLE = 0x09225B40;
-const unsigned RDC_FIELD = 124;
 const unsigned RDC_PRESSURES = 126;
 
 // CPxyManMachineInterface::CNewCurrentUnits: the units the driver set. The
 // stock tyre screen and the mmi.units data model both read the pressure unit
-// at +0x94: 1 bar, 2 kPa, 3 psi. (CPxyVehicle has a CCurrentUnitsStatus too,
+// at +0x94: 1 bar, 2 kPa, 3 psi; the temperature unit at +0x84: 1 C, 2 F. (CPxyVehicle has a CCurrentUnitsStatus too,
 // which nothing fills.)
 const unsigned UNITS_MEMBER = 0x970;
 const unsigned long UNITS_VTABLE = 0x09212704;
 const unsigned UNITS_PRESSURE = 0x94;
+const unsigned UNITS_TEMPERATURE = 0x84;
+
+// CPxyVehicle::CRDCTireFlat, function 0x20B: only the stock tyre screen listens
+// to it, and only while its page is shown.
+const unsigned RDC_FLAT_MEMBER = 0x93C;
+const unsigned long RDC_FLAT_VTABLE = 0x09225AB8;
+
+// The first of a property's listeners, 0 when it has none.
+const unsigned PROPERTY_LISTENERS = 0x50;
+
+// CPxyVehicle::CClampStatus, function 0x220: terminal 15 (ignition) at +0x84, 1 when on.
+const unsigned CLAMP_MEMBER = 0xB44;
+const unsigned long CLAMP_VTABLE = 0x092259A8;
+const unsigned CLAMP_15 = 0x84;
+
+// The stock vehicle status screen's drawing object, CPeerL6VehicleCheckRDC: the
+// car with, at each wheel, a pressure and a temperature that E-series cars
+// never fill. Its method table is exported and lies in writable memory.
+// Slots, in words: set value (self, 0 2 4 6 = pressure front left, front
+// right, rear left, rear right, 1 3 5 7 = the temperatures; string), set unit
+// (self, 0 = pressure, 1 = temperature; string),
+// set visible (self, on).
+const unsigned long STOCK_VTABLE = 0x091F3304;
+const unsigned STOCK_SIZE = 3588;
+const unsigned SLOT_SET_VALUE = 39;
+const unsigned SLOT_SET_UNIT = 40;
+const unsigned SLOT_SET_VISIBLE = 41;
+const unsigned long STOCK_SET_VALUE = 0x08A7E7C0;
+const unsigned long STOCK_SET_UNIT = 0x08A7E94C;
+const unsigned long STOCK_SET_VISIBLE = 0x08A7EABC;
+
+// Its destructors, one pair per base class, each called with a pointer to
+// that base inside the object.
+struct Slot {
+    unsigned index;
+    unsigned long method;
+};
+
+const Slot STOCK_DESTRUCTORS[] = {
+    {0, 0x08A7CA74},   {1, 0x08A7CCE4},   {44, 0x08A7CA64},  {45, 0x08A7CCD4},  {107, 0x08A7CA54},
+    {108, 0x08A7CCC4}, {113, 0x08A7CA44}, {114, 0x08A7CCB4}, {118, 0x08A7CA30}, {119, 0x08A7CCA0},
+};
+const unsigned STOCK_DESTRUCTOR_COUNT = sizeof STOCK_DESTRUCTORS / sizeof STOCK_DESTRUCTORS[0];
+
+// HmiMain's string, one pointer: constructor (self), printf into it
+// (self, format, ...), destructor (self).
+const unsigned long STRING_NEW = 0x081F9738;
+const unsigned long STRING_FORMAT = 0x08D6A300;
+const unsigned long STRING_DONE = 0x081F9270;
 
 struct Fingerprint {
     unsigned long address;
@@ -99,6 +148,24 @@ const Fingerprint FINGERPRINTS[] = {
     {PROPERTY_VALID,
      {0xE6, 0x2F, 0x22, 0x4F, 0xF3, 0x6E, 0x40, 0x74, 0x49, 0x50, 0xE3, 0x6F, 0x26, 0x4F, 0x0B, 0x00,
       0xF6, 0x6E, 0x00, 0x00, 0xC6, 0x2F, 0xE6, 0x2F, 0x22, 0x4F, 0x0A, 0xC7, 0x09, 0xDC, 0x0C, 0x3C}},
+    {STOCK_SET_VALUE,
+     {0x86, 0x2F, 0x96, 0x2F, 0xC6, 0x2F, 0xE6, 0x2F, 0x22, 0x4F, 0x07, 0xC7, 0x06, 0xDC, 0x0C, 0x3C,
+      0xE0, 0x7F, 0xF3, 0x6E, 0x07, 0xE1, 0x16, 0x35, 0x18, 0x8D, 0x63, 0x69, 0x03, 0xC7, 0x5C, 0x01}},
+    {STOCK_SET_UNIT,
+     {0x86, 0x2F, 0x96, 0x2F, 0xA6, 0x2F, 0xC6, 0x2F, 0xE6, 0x2F, 0x22, 0x4F, 0x47, 0xC7, 0x47, 0xDC,
+      0x0C, 0x3C, 0xE0, 0x7F, 0xF3, 0x6E, 0x43, 0x69, 0x53, 0x60, 0x58, 0x25, 0x05, 0x8D, 0x63, 0x6A}},
+    {STOCK_SET_VISIBLE,
+     {0xC6, 0x2F, 0xE6, 0x2F, 0x22, 0x4F, 0x08, 0xC7, 0x07, 0xDC, 0x0C, 0x3C, 0xF3, 0x6E, 0x09, 0x90,
+      0x56, 0x04, 0x04, 0x74, 0x05, 0xD1, 0x03, 0x01, 0x00, 0xE5, 0xE3, 0x6F, 0x26, 0x4F, 0xF6, 0x6E}},
+    {STRING_NEW,
+     {0x86, 0x2F, 0xE6, 0x2F, 0x22, 0x4F, 0xF3, 0x6E, 0x06, 0xD0, 0x0B, 0x40, 0x43, 0x68, 0x03, 0x64,
+      0x05, 0xD0, 0x0B, 0x40, 0x09, 0x00, 0x02, 0x28, 0xE3, 0x6F, 0x26, 0x4F, 0xF6, 0x6E, 0x0B, 0x00}},
+    {STRING_FORMAT,
+     {0x86, 0x2F, 0x96, 0x2F, 0xA6, 0x2F, 0xC6, 0x2F, 0xE6, 0x2F, 0xCB, 0xFF, 0x22, 0x4F, 0x2C, 0xC7,
+      0x2B, 0xDC, 0x0C, 0x3C, 0xBC, 0x7F, 0xF3, 0x6E, 0xE3, 0x61, 0x34, 0x71, 0x6D, 0x1E, 0x7E, 0x1E}},
+    {STRING_DONE,
+     {0x86, 0x2F, 0x96, 0x2F, 0xA6, 0x2F, 0xE6, 0x2F, 0x22, 0x4F, 0xF3, 0x6E, 0x0E, 0xDA, 0x0B, 0x4A,
+      0x43, 0x69, 0x03, 0x68, 0x0D, 0xD0, 0x0B, 0x40, 0x09, 0x00, 0x00, 0x38, 0x0C, 0x89, 0x0B, 0x4A}},
 };
 
 }

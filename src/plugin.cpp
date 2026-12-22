@@ -1,169 +1,126 @@
 // Tyre pressure plugin for the BMW CIC (HmiMain B1107-501-1121A, QNX 6.3.2, SH4).
-// Listens to the pressures the tyre pressure monitor sends (0x31C, through the
-// CIC's gateway into HmiMain's CRDCValues property) and shows them. The
-// listener is registered when the page is first opened, never at start-up, so
-// a fault there cannot keep the unit restarting; the registration runs on
-// HmiMain's own thread, queued there through its executor (src/hmimain.h).
-// The page is written on that thread too, by a queued job, whenever the
-// values change: one thread for every update, as the CarPlay plugin does.
-#include <errno.h>
+// Shows pressures and temperatures on the stock vehicle status screen, in the
+// fields it has at each wheel and leaves empty on E-series cars.
+//
+// At start the plugin only puts its own functions into the method table of
+// that screen; it calls nothing in HmiMain. When the driver opens the tyre
+// view, the screen is told not to show the values: the plugin's function gets
+// that call, on HmiMain's own thread, starts listening to the pressures
+// (0x31C, through the CIC's gateway into the CRDCValues property), fills the
+// fields and shows them. So a fault shows when the view is opened, never at
+// start-up, where it could keep the unit restarting.
+//
+// The temperatures are not on the bus: a thread asks the RDC unit for them by
+// diagnosis, only while the tyre view is open.
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <time.h>
 #include <unistd.h>
 
+#include "diagnosis.h"
 #include "framework.h"
 #include "hmimain.h"
+#include "log.h"
 
-#define PLUGIN_VERSION "0.6"
+#define PLUGIN_VERSION "0.8"
+
+using tyre::LOG_DIR;
+using tyre::log_line;
+using tyre::log_thread;
+using tyre::now_ms;
 
 namespace {
 
-// Must match package/RDC/TyrePressure.xml.
-enum {
-    PAGE_MAIN = 10,
-    EVENT_FOCUS = 1,
-    ACTION_REFRESH = 30,
-    MODEL_STATUS = 20,
-    MODEL_FRONT_LEFT = 21,
-    MODEL_FRONT_RIGHT = 22,
-    MODEL_REAR_LEFT = 23,
-    MODEL_REAR_RIGHT = 24,
-    DATA_UNITS = 40
-};
-
-enum Listening {
-    NOT_STARTED,
-    OTHER_BUILD,
-    MARK_PRESENT,
-    NO_DISK,
-    NO_EXECUTOR,
-    QUEUE_REFUSED,
-    QUEUED,
-    WRONG_THREAD,
-    NO_SERVICES,
-    NO_VEHICLE,
-    OTHER_LAYOUT,
-    REFUSED,
-    LISTENING
-};
-
-const char LOG_DIR[] = "/mnt/hbdebug/rdc";
-const char LOG_FILE[] = "/mnt/hbdebug/rdc/plugin.log";
-const char START_MARK[] = "/mnt/hbdebug/rdc/start.mark";
-const unsigned RAW_SIZE = 7;
-const unsigned char NO_PRESSURE = 0xFF;
-const unsigned MBAR_PER_STEP = 25;
-const unsigned LOGGED_UPDATES = 20;
-const unsigned RUNNABLE_WORDS = 16;
-const unsigned RUNNABLE_METHODS = 12;
-const unsigned HELD_LOG_SIZE = 2048;
-
-typedef void *(*CurrentProcUnit)();
-typedef void (*Job)(void *object, int, void *runnable);
-typedef int (*ExecutorAdd)(void *executor, void *object, Job job, int zero, void *runnable);
-typedef void *(*ServiceManager)();
-typedef void *(*ServiceObject)(unsigned instance);
-typedef void (*DelegateTarget)(void *self);
-typedef void (*PropertyCallback)(void *, void *);
-typedef int (*AddPropertyListener)(void *property, void *target, PropertyCallback callback, unsigned zero);
-typedef int (*PropertyValid)(void *property);
-typedef void (*RunnableMethod)(void *self);
-
-bmw::PluginApp *app;
-pthread_t hmi_thread;
-void *executor;
-volatile Listening listening = NOT_STARTED;
-int disk_errno;
-
-// Written and read on HmiMain's thread only.
-void *rdc_values;
-unsigned long delegate_target[hmimain::DELEGATE_TARGET_WORDS];
-bool delegate_target_built;
-volatile unsigned updates;
-unsigned char raw[RAW_SIZE];
-bool raw_valid;
-volatile bool job_queued;
-bool queued_logged;
-bool refused_logged;
-
-// The driver's unit for tyre pressures: from the units property, or from the
-// mmi.units data model, which only reports a change. Bar until one arrives.
 enum {
     UNIT_BAR = 1,
     UNIT_KPA = 2,
     UNIT_PSI = 3
 };
 
-volatile int pressure_unit = UNIT_BAR;
-void *units_status;
-unsigned long units_target[hmimain::DELEGATE_TARGET_WORDS];
-bool units_target_built;
-bool units_active;
-char units_seen[200];
+enum {
+    UNIT_CELSIUS = 1,
+    UNIT_FAHRENHEIT = 2
+};
 
-// The executor takes a runnable object along with the job and calls methods
-// on it; ours do nothing.
+// What a field of the stock screen belongs to.
+enum {
+    PRESSURE = 0,
+    TEMPERATURE = 1
+};
+
+const char SCREEN_MARK[] = "/mnt/hbdebug/rdc/screen.mark";
+const unsigned WHEELS = 4;
+const unsigned char NO_PRESSURE = 0xFF;
+// HmiMain's strings are made from Latin-1.
+const char DEGREES_CELSIUS[] = "\xB0" "C";
+const char DEGREES_FAHRENHEIT[] = "\xB0" "F";
+const signed char NO_TEMPERATURE = 127;
+const unsigned MBAR_PER_STEP = 25;
+const unsigned char RDC_UNIT = 0x20;
+const long POLL_MS = 15000;
+const long FIRST_DISPLAY_MS = 5000;
+const unsigned THREAD_STACK = 65536;
+const unsigned RUNNABLE_WORDS = 16;
+const unsigned RUNNABLE_METHODS = 12;
+const unsigned LOGGED_UPDATES = 20;
+const unsigned LOGGED_ROUNDS = 10;
+const unsigned LOGGED_VIEWS = 20;
+
+typedef void *(*CurrentProcUnit)();
+typedef void (*Job)(void *object, int, void *runnable);
+typedef int (*ExecutorAdd)(void *executor, void *object, Job job, int zero, void *runnable);
+typedef void (*RunnableMethod)(void *self);
+typedef void *(*ServiceManager)();
+typedef void *(*ServiceObject)(unsigned instance);
+typedef void (*DelegateTarget)(void *self);
+typedef void (*PropertyCallback)(void *, void *);
+typedef int (*AddPropertyListener)(void *property, void *target, PropertyCallback callback, unsigned zero);
+typedef int (*PropertyValid)(void *property);
+typedef void (*StringMethod)(void *self);
+typedef void (*StringFormat)(void *self, const char *format, ...);
+typedef void (*SetText)(void *self, int index, const void *string);
+typedef void (*SetVisible)(void *self, int on);
+typedef void (*Destructor)(void *self);
+
+bmw::PluginApp *app;
+pthread_t hmi_thread;
+bool hooked;
+
+// All below on HmiMain's thread only.
+void *screen;    // the stock screen while it shows our values
+bool first_use_done;
+bool listening;
+bool listening_failed;
+char *vehicle;
+unsigned long rdc_target[hmimain::DELEGATE_TARGET_WORDS];
+unsigned long units_target[hmimain::DELEGATE_TARGET_WORDS];
+bool rdc_target_built;
+bool units_target_built;
+void *units_status;
+unsigned updates;
+bool pressures_valid;
+unsigned char pressures[WHEELS];    // front left, front right, rear left, rear right
+int pressure_unit = UNIT_BAR;
+int temperature_unit = UNIT_CELSIUS;
+
+// Shared with the thread that reads the temperatures.
+pthread_t reader;
+bool reader_started;
+void *executor;
 unsigned long job_runnable[RUNNABLE_WORDS];
 RunnableMethod job_methods[RUNNABLE_METHODS];
-
-pthread_mutex_t log_lock = PTHREAD_MUTEX_INITIALIZER;
-char held_log[HELD_LOG_SIZE];
-unsigned held_length;
-
-// While the hard disk cannot be written, lines are held in memory and written
-// before the next line that can be; what does not fit is lost.
-void log_line(const char *text)
-{
-    char line[200];
-    timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    int length = snprintf(line, sizeof line, "%lu.%03lu %s\n", (unsigned long)now.tv_sec,
-                          (unsigned long)(now.tv_nsec / 1000000), text);
-
-    if (length >= (int)sizeof line) {
-        length = sizeof line - 1;
-    }
-
-    pthread_mutex_lock(&log_lock);
-    mkdir(LOG_DIR, 0755);
-    int fd = open(LOG_FILE, O_WRONLY | O_APPEND | O_CREAT, 0644);
-    bool written = false;
-
-    if (fd >= 0) {
-        if (held_length && write(fd, held_log, held_length) == (int)held_length) {
-            held_length = 0;
-        }
-
-        written = held_length == 0 && write(fd, line, length) == length;
-        close(fd);
-    }
-
-    if (!written && held_length + length <= HELD_LOG_SIZE) {
-        memcpy(held_log + held_length, line, length);
-        held_length += length;
-    }
-
-    pthread_mutex_unlock(&log_lock);
-}
-
-void log_thread(const char *what)
-{
-    char text[80];
-    snprintf(text, sizeof text, "%s, thread %d", what, (int)pthread_self());
-    log_line(text);
-}
-
-void log_raw(const char *what)
-{
-    char text[120];
-    snprintf(text, sizeof text, "%s: valid %d, %02X%02X %02X %02X %02X %02X %02X", what, (int)raw_valid, raw[0],
-             raw[1], raw[2], raw[3], raw[4], raw[5], raw[6]);
-    log_line(text);
-}
+volatile bool job_queued;
+pthread_mutex_t view_lock = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t view_changed = PTHREAD_COND_INITIALIZER;
+volatile bool view_open;
+volatile bool ending;
+volatile long opened_ms;
+volatile unsigned views_opened;
+volatile bool temperatures_read;
+volatile bool first_display_over;
+volatile signed char temperatures[WHEELS] = {NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE};
 
 bool same_build()
 {
@@ -181,430 +138,548 @@ bool same_build()
     return true;
 }
 
-// The one call into HmiMain while it starts. A crash there would restart the
-// unit before a stick can help, so a mark on the disk brackets the call: found
-// at the next start, it means the call failed, and it is not made again until
-// the stick installs another version and removes the mark. Without a disk to
-// write it on, the call is not made either. NOT_STARTED: the mark is on the
-// disk; anything else is the state to show.
-Listening mark_start()
+// True when the property is the class expected at that place in its service.
+bool is_property(const void *property, unsigned long vtable, const char *name)
 {
-    mkdir(LOG_DIR, 0755);
+    unsigned long found = *(const unsigned long *)property;
 
-    if (access(START_MARK, F_OK) == 0) {
-        log_line("the last start stopped at the ProcUnit: not asked again");
-        return MARK_PRESENT;
+    if (found == vtable) {
+        return true;
     }
 
-    int fd = open(START_MARK, O_WRONLY | O_CREAT | O_EXCL, 0644);
+    char text[80];
+    snprintf(text, sizeof text, "member at %p has %08lX, not %s", property, found, name);
+    log_line(text);
+    return false;
+}
 
-    if (fd < 0) {
-        disk_errno = errno;
-        log_line("no start mark written: ProcUnit not asked");
-        return NO_DISK;
+bool has_value(void *property)
+{
+    return ((PropertyValid)hmimain::PROPERTY_VALID)(property) != 0;
+}
+
+void pressure_text(char *text, unsigned size, unsigned char value)
+{
+    unsigned mbar = value * MBAR_PER_STEP;
+
+    if (!first_display_over || !pressures_valid || value == NO_PRESSURE) {
+        snprintf(text, size, "--");
+    } else if (pressure_unit == UNIT_KPA) {
+        snprintf(text, size, "%u", (mbar + 5) / 10);
+    } else {
+        // 1 mbar = 0.0145038 psi; both in tenths, as the screen shows them on other cars.
+        unsigned tenths = pressure_unit == UNIT_PSI ? (mbar * 145038 + 500000) / 1000000 : (mbar + 50) / 100;
+        snprintf(text, size, "%u.%u", tenths / 10, tenths % 10);
+    }
+}
+
+void temperature_text(char *text, unsigned size, int value)
+{
+    if (!first_display_over || value == NO_TEMPERATURE) {
+        snprintf(text, size, "--");
+    } else if (temperature_unit == UNIT_FAHRENHEIT) {
+        snprintf(text, size, "%d", (value * 18 + (value < 0 ? -5 : 5)) / 10 + 32);
+    } else {
+        snprintf(text, size, "%d", value);
+    }
+}
+
+void set_text(unsigned long method, int index, const char *text)
+{
+    void *string;
+    ((StringMethod)hmimain::STRING_NEW)(&string);
+    ((StringFormat)hmimain::STRING_FORMAT)(&string, "%s", text);
+    ((SetText)method)(screen, index, &string);
+    ((StringMethod)hmimain::STRING_DONE)(&string);
+}
+
+void refresh_screen()
+{
+    if (!screen) {
+        return;
     }
 
-    bool kept = fsync(fd) == 0;
-    disk_errno = kept ? 0 : errno;
-    close(fd);
-
-    if (!kept) {
-        unlink(START_MARK);
-        log_line("start mark not kept on the disk: ProcUnit not asked");
-        return NO_DISK;
+    // The first display is of everything at once: dashes until all of it is there or the wait is over.
+    if (!first_display_over) {
+        first_display_over =
+            (pressures_valid && temperatures_read) || now_ms() - opened_ms >= FIRST_DISPLAY_MS;
     }
 
-    return NOT_STARTED;
+    set_text(hmimain::STOCK_SET_UNIT, PRESSURE,
+             pressure_unit == UNIT_KPA ? "kPa" : pressure_unit == UNIT_PSI ? "psi" : "bar");
+    set_text(hmimain::STOCK_SET_UNIT, TEMPERATURE,
+             temperature_unit == UNIT_FAHRENHEIT ? DEGREES_FAHRENHEIT : DEGREES_CELSIUS);
+
+    for (unsigned wheel = 0; wheel < WHEELS; wheel++) {
+        char text[16];
+        pressure_text(text, sizeof text, pressures[wheel]);
+        set_text(hmimain::STOCK_SET_VALUE, wheel * 2 + PRESSURE, text);
+        temperature_text(text, sizeof text, temperatures[wheel]);
+        set_text(hmimain::STOCK_SET_VALUE, wheel * 2 + TEMPERATURE, text);
+    }
+
+    ((SetVisible)hmimain::STOCK_SET_VISIBLE)(screen, 1);
+}
+
+// True when a pressure or their validity changed.
+bool take_pressures()
+{
+    const char *property = vehicle + hmimain::RDC_VALUES_MEMBER;
+    bool valid = has_value((void *)property);
+    bool changed = valid != pressures_valid;
+
+    if (valid) {
+        const char *now = property + hmimain::RDC_PRESSURES;
+        changed = changed || memcmp(pressures, now, WHEELS) != 0;
+        memcpy(pressures, now, WHEELS);
+    }
+
+    pressures_valid = valid;
+    return changed;
+}
+
+void log_pressures(const char *what)
+{
+    char text[100];
+    snprintf(text, sizeof text, "%s: valid %d, %02X %02X %02X %02X, units %d %d", what, (int)pressures_valid,
+             pressures[0], pressures[1], pressures[2], pressures[3], pressure_unit, temperature_unit);
+    log_line(text);
+}
+
+void on_rdc_values(void *, void *)
+{
+    bool changed = take_pressures();
+
+    if (++updates <= LOGGED_UPDATES) {
+        log_pressures("update");
+    }
+
+    if (changed) {
+        refresh_screen();
+    }
+}
+
+// True when a unit changed.
+bool take_units()
+{
+    if (!has_value(units_status)) {
+        return false;
+    }
+
+    int pressure = *(int *)((char *)units_status + hmimain::UNITS_PRESSURE);
+    int temperature = *(int *)((char *)units_status + hmimain::UNITS_TEMPERATURE);
+    bool changed = pressure != pressure_unit || temperature != temperature_unit;
+    pressure_unit = pressure;
+    temperature_unit = temperature;
+    return changed;
+}
+
+void on_units(void *, void *)
+{
+    if (take_units()) {
+        log_pressures("units changed");
+        refresh_screen();
+    }
+}
+
+int add_listener(void *property, unsigned long *target, bool &built, PropertyCallback callback)
+{
+    ((DelegateTarget)hmimain::DELEGATE_TARGET)(target);
+    built = true;
+    return ((AddPropertyListener)hmimain::ADD_PROPERTY_LISTENER)(property, target, callback, 0);
+}
+
+// Without the units the values stay in bar and degrees Celsius.
+void listen_units()
+{
+    char *mmi = (char *)((ServiceObject)hmimain::MMI_SERVICE)(hmimain::MMI_INSTANCE);
+
+    if (!mmi || !is_property(mmi + hmimain::UNITS_MEMBER, hmimain::UNITS_VTABLE, "CNewCurrentUnits")) {
+        log_line("no units");
+        return;
+    }
+
+    units_status = mmi + hmimain::UNITS_MEMBER;
+
+    if (!add_listener(units_status, units_target, units_target_built, &on_units)) {
+        log_line("units listener refused");
+    }
+
+    take_units();
+}
+
+bool listen()
+{
+    if (!((ServiceManager)hmimain::SERVICE_MANAGER)()) {
+        log_line("no service manager on this thread");
+        return false;
+    }
+
+    vehicle = (char *)((ServiceObject)hmimain::VEHICLE_SERVICE)(0);
+
+    if (!vehicle || !is_property(vehicle + hmimain::RDC_VALUES_MEMBER, hmimain::RDC_VALUES_VTABLE, "CRDCValues") ||
+        !is_property(vehicle + hmimain::RDC_FLAT_MEMBER, hmimain::RDC_FLAT_VTABLE, "CRDCTireFlat") ||
+        !is_property(vehicle + hmimain::CLAMP_MEMBER, hmimain::CLAMP_VTABLE, "CClampStatus")) {
+        log_line("no vehicle service as expected");
+        return false;
+    }
+
+    if (!add_listener(vehicle + hmimain::RDC_VALUES_MEMBER, rdc_target, rdc_target_built, &on_rdc_values)) {
+        log_line("pressure listener refused");
+        return false;
+    }
+
+    listen_units();
+    take_pressures();
+    log_pressures("listening");
+    return true;
 }
 
 void runnable_method(void *)
 {
 }
 
-// Runs on the thread that calls create, which is HmiMain's own.
-void find_executor()
+void refresh_job(void *, int, void *)
 {
-    if (!same_build()) {
-        listening = OTHER_BUILD;
-        return;
-    }
-
-    Listening mark = mark_start();
-
-    if (mark != NOT_STARTED) {
-        listening = mark;
-        return;
-    }
-
-    log_line("build matches, asking for the ProcUnit");
-    char *unit = (char *)((CurrentProcUnit)hmimain::CURRENT_PROC_UNIT)();
-    unlink(START_MARK);
-    void *candidate = unit ? unit + hmimain::EXECUTOR_OFFSET : 0;
-
-    if (!candidate || *(unsigned long *)candidate != hmimain::EXECUTOR_VTABLE) {
-        char text[80];
-        snprintf(text, sizeof text, "no executor: ProcUnit %p", unit);
-        log_line(text);
-        listening = NO_EXECUTOR;
-        return;
-    }
-
-    for (unsigned i = 0; i < RUNNABLE_METHODS; i++) {
-        job_methods[i] = &runnable_method;
-    }
-
-    job_runnable[0] = (unsigned long)job_methods;
-    hmi_thread = pthread_self();
-    executor = candidate;
-    char text[80];
-    snprintf(text, sizeof text, "executor at %p", executor);
-    log_line(text);
+    job_queued = false;
+    refresh_screen();
 }
 
-// HmiMain's thread only. True when the bytes or their validity changed.
-bool take_values()
+// From the reading thread: the screen is only touched on HmiMain's.
+void request_refresh()
 {
-    unsigned char now[RAW_SIZE];
-    bool valid = ((PropertyValid)hmimain::PROPERTY_VALID)(rdc_values) != 0;
+    if (!job_queued) {
+        job_queued = true;
 
-    if (!valid) {
-        bool was_valid = raw_valid;
-        raw_valid = false;
-        return was_valid;
+        if (((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &refresh_job, 0, job_runnable) == -1) {
+            job_queued = false;
+        }
     }
-
-    memcpy(now, (const unsigned char *)rdc_values + hmimain::RDC_FIELD, 2);
-    memcpy(now + 2, (const unsigned char *)rdc_values + hmimain::RDC_PRESSURES, RAW_SIZE - 2);
-    bool changed = !raw_valid || memcmp(now, raw, RAW_SIZE) != 0;
-    memcpy(raw, now, RAW_SIZE);
-    raw_valid = true;
-    return changed;
 }
 
-void show_page();
-void request_page();
-
-// Called by HmiMain when CRDCValues receives a message.
-void on_rdc_values(void *, void *)
+// Leaving the page keeps the screen object; the stock controller only takes
+// its listeners off then, and no one else listens to this property. They are
+// not on yet when the page is first built.
+bool page_shown()
 {
-    updates++;
+    return *(void *volatile *)(vehicle + hmimain::RDC_FLAT_MEMBER + hmimain::PROPERTY_LISTENERS) != 0;
+}
 
-    if (updates == 1) {
-        log_thread("first update");
+// The reading thread asks this at least every 250 ms, so it also ends the wait for the first display.
+bool reading_wanted()
+{
+    bool wanted = view_open && page_shown() && !ending;
+
+    if (wanted && !first_display_over && now_ms() - opened_ms >= FIRST_DISPLAY_MS) {
+        request_refresh();
     }
 
-    bool changed = take_values();
+    return wanted;
+}
 
-    if (changed || updates <= LOGGED_UPDATES) {
-        char text[40];
-        snprintf(text, sizeof text, "update %u", updates);
-        log_raw(text);
+// Reads the RDC unit's four wheel blocks; false once the connection is lost.
+bool read_wheels(tyre::Diagnosis &diagnosis, bool logged)
+{
+    signed char now[WHEELS] = {NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE, NO_TEMPERATURE};
+    int length = 1;
+
+    for (unsigned block = 0; block < WHEELS && length > 0; block++) {
+        unsigned char request[] = {0x21, 0x30 + block};
+        unsigned char answer[32];
+        length = diagnosis.request(RDC_UNIT, request, sizeof request, answer, sizeof answer);
+
+        // Answer: 61, block, four bytes of wheel electronics id, position, pressure (2), temperature.
+        if (length >= 10 && answer[0] == 0x61 && answer[6] < WHEELS) {
+            now[answer[6]] = answer[9];
+        }
+
+        if (logged) {
+            char text[120];
+            int used = snprintf(text, sizeof text, "wheel block %u:", block + 1);
+
+            for (int i = 0; i < length; i++) {
+                used += snprintf(text + used, sizeof text - used, " %02X", answer[i]);
+            }
+
+            log_line(length > 0 ? text : "no answer from the RDC unit");
+        }
     }
+
+    if (reading_wanted()) {
+        memcpy((void *)temperatures, now, WHEELS);
+    }
+
+    return length >= 0;
+}
+
+bool rest(long ms)
+{
+    long until = now_ms() + ms;
+
+    while (reading_wanted() && now_ms() < until) {
+        usleep(250000);
+    }
+
+    return reading_wanted();
+}
+
+void log_view(const char *what)
+{
+    if (views_opened <= LOGGED_VIEWS) {
+        log_line(what);
+    }
+}
+
+// On return HmiMain sets the screen's fields again, after its listeners.
+bool close_view_if_left()
+{
+    pthread_mutex_lock(&view_lock);
+    bool left = view_open && !page_shown();
+
+    if (left) {
+        view_open = false;
+    }
+
+    pthread_mutex_unlock(&view_lock);
+
+    if (left) {
+        log_view("page not shown");
+    }
+
+    return left;
+}
+
+void set_view_open(bool open)
+{
+    pthread_mutex_lock(&view_lock);
+    bool changed = open != view_open;
+
+    if (changed && open) {
+        opened_ms = now_ms();
+        views_opened++;
+    }
+
+    view_open = open;
+    pthread_cond_signal(&view_changed);
+    pthread_mutex_unlock(&view_lock);
 
     if (changed) {
-        request_page();
+        log_view(open ? "view open" : "view closed");
     }
 }
 
-// HmiMain's thread only. True when the unit changed.
-bool take_unit()
+void *read_temperatures(void *)
 {
-    if (!((PropertyValid)hmimain::PROPERTY_VALID)(units_status)) {
-        return false;
-    }
+    tyre::Diagnosis diagnosis(&reading_wanted);
+    unsigned rounds = 0;
 
-    int unit = *(int *)((char *)units_status + hmimain::UNITS_PRESSURE);
+    while (!ending) {
+        pthread_mutex_lock(&view_lock);
 
-    if (unit == pressure_unit) {
-        return false;
-    }
-
-    char text[40];
-    snprintf(text, sizeof text, "pressure unit %d", unit);
-    log_line(text);
-    pressure_unit = unit;
-    return true;
-}
-
-void on_units_status(void *, void *)
-{
-    if (take_unit()) {
-        request_page();
-    }
-}
-
-// HmiMain's thread only. Without the units property the page stays in bar
-// until mmi.units reports a change.
-void listen_units(char *mmi)
-{
-    void *property = mmi + hmimain::UNITS_MEMBER;
-
-    if (*(unsigned long *)property != hmimain::UNITS_VTABLE) {
-        char text[80];
-        snprintf(text, sizeof text, "units member has %08lX, not CNewCurrentUnits", *(unsigned long *)property);
-        log_line(text);
-        return;
-    }
-
-    units_status = property;
-    ((DelegateTarget)hmimain::DELEGATE_TARGET)(units_target);
-    units_target_built = true;
-    int added = ((AddPropertyListener)hmimain::ADD_PROPERTY_LISTENER)(property, units_target, &on_units_status, 0);
-    take_unit();
-    char text[60];
-    snprintf(text, sizeof text, "units listener: %d, unit %d", added, pressure_unit);
-    log_line(text);
-}
-
-void listen(void *runnable)
-{
-    log_thread("listener job");
-
-    if (!pthread_equal(pthread_self(), hmi_thread) || runnable != job_runnable) {
-        listening = WRONG_THREAD;
-        return;
-    }
-
-    if (!((ServiceManager)hmimain::SERVICE_MANAGER)()) {
-        log_line("no service manager on this thread");
-        listening = NO_SERVICES;
-        return;
-    }
-
-    log_line("asking for the vehicle service");
-    char *vehicle = (char *)((ServiceObject)hmimain::VEHICLE_SERVICE)(0);
-
-    if (!vehicle) {
-        log_line("no vehicle service");
-        listening = NO_VEHICLE;
-        return;
-    }
-
-    void *property = vehicle + hmimain::RDC_VALUES_MEMBER;
-
-    if (*(unsigned long *)property != hmimain::RDC_VALUES_VTABLE) {
-        char text[80];
-        snprintf(text, sizeof text, "member at %p has %08lX, not CRDCValues", property, *(unsigned long *)property);
-        log_line(text);
-        listening = OTHER_LAYOUT;
-        return;
-    }
-
-    rdc_values = property;
-    log_line("registering the listener");
-    ((DelegateTarget)hmimain::DELEGATE_TARGET)(delegate_target);
-    delegate_target_built = true;
-    int added = ((AddPropertyListener)hmimain::ADD_PROPERTY_LISTENER)(property, delegate_target, &on_rdc_values, 0);
-    take_values();
-    char text[60];
-    snprintf(text, sizeof text, "listener on %p: %d", property, added);
-    log_raw(text);
-    listening = added ? LISTENING : REFUSED;
-    log_line("asking for the man-machine interface service");
-    char *mmi = (char *)((ServiceObject)hmimain::MMI_SERVICE)(0);
-
-    if (mmi) {
-        listen_units(mmi);
-    } else {
-        log_line("no man-machine interface service");
-    }
-}
-
-// The executor keeps the job in the runnable it is given, so one runnable holds
-// one job: 0.4 queued the page job into the runnable that still held the
-// listener job, and the listener never ran. So there is one job, which
-// registers the listener while it is due and then writes the page.
-void hmi_job(void *, int, void *runnable)
-{
-    if (listening == QUEUED) {
-        listen(runnable);
-    }
-
-    show_page();
-    job_queued = false;
-}
-
-// From any thread: the job runs on HmiMain's thread, behind whatever runs
-// there now. Without the executor, or when it refuses the job, the page is
-// written here, as before 0.4.
-void request_page()
-{
-    if (!executor) {
-        show_page();
-        return;
-    }
-
-    if (job_queued) {
-        return;
-    }
-
-    job_queued = true;
-    int id = ((ExecutorAdd)hmimain::EXECUTOR_ADD)(executor, app, &hmi_job, 0, job_runnable);
-
-    if (listening == QUEUED && !queued_logged) {
-        queued_logged = true;
-        char text[40];
-        snprintf(text, sizeof text, "queued: %d", id);
-        log_line(text);
-    }
-
-    if (id == -1) {
-        job_queued = false;
-
-        if (listening == QUEUED) {
-            listening = QUEUE_REFUSED;
+        while (!view_open && !ending) {
+            pthread_cond_wait(&view_changed, &view_lock);
         }
 
-        if (!refused_logged) {
-            refused_logged = true;
-            log_line("job refused by the executor: page written directly");
+        pthread_mutex_unlock(&view_lock);
+
+        if (close_view_if_left()) {
+            continue;
         }
 
-        show_page();
+        bool connected = diagnosis.open();
+
+        do {
+            connected = connected && read_wheels(diagnosis, ++rounds <= LOGGED_ROUNDS);
+
+            if (reading_wanted()) {
+                if (!connected) {
+                    memset((void *)temperatures, NO_TEMPERATURE, WHEELS);
+                }
+
+                temperatures_read = true;
+                request_refresh();
+            }
+        } while (connected && diagnosis.idle(POLL_MS));
+
+        diagnosis.close();
+        rest(POLL_MS);
+    }
+
+    return 0;
+}
+
+// Without the thread the temperatures stay dashes.
+void start_reader()
+{
+    char *unit = (char *)((CurrentProcUnit)hmimain::CURRENT_PROC_UNIT)();
+    void *found = unit ? unit + hmimain::EXECUTOR_OFFSET : 0;
+
+    if (found && *(unsigned long *)found == hmimain::EXECUTOR_VTABLE) {
+        for (unsigned i = 0; i < RUNNABLE_METHODS; i++) {
+            job_methods[i] = &runnable_method;
+        }
+
+        job_runnable[0] = (unsigned long)job_methods;
+        executor = found;
+        pthread_attr_t attributes;
+        pthread_attr_init(&attributes);
+        pthread_attr_setstacksize(&attributes, THREAD_STACK);
+        reader_started = pthread_create(&reader, &attributes, &read_temperatures, 0) == 0;
+        pthread_attr_destroy(&attributes);
+    }
+
+    if (!reader_started) {
+        log_line("no thread for the temperatures");
+        temperatures_read = true;
     }
 }
 
-void show_pressure(unsigned model, const char *wheel, unsigned char value, bool valid)
+void leave_screen()
 {
-    char text[40];
+    screen = 0;
+    set_view_open(false);
+}
 
-    int unit = pressure_unit;
-    const char *name = unit == UNIT_KPA ? "kPa" : unit == UNIT_PSI ? "psi" : "bar";
-    unsigned mbar = value * MBAR_PER_STEP;
+// The screen itself shows no wheel status with the ignition off, so no pressures either.
+bool ignition_on()
+{
+    char *clamp = vehicle + hmimain::CLAMP_MEMBER;
+    return has_value(clamp) && *(int *)(clamp + hmimain::CLAMP_15) == 1;
+}
 
-    if (!valid || value == NO_PRESSURE) {
-        snprintf(text, sizeof text, "%s: -- %s", wheel, name);
-    } else if (unit == UNIT_KPA) {
-        snprintf(text, sizeof text, "%s: %u kPa", wheel, (mbar + 5) / 10);
-    } else if (unit == UNIT_PSI) {
-        // 1 mbar = 0.0145038 psi; in tenths of a psi.
-        unsigned tenths = (mbar * 145038 + 500000) / 1000000;
-        snprintf(text, sizeof text, "%s: %u.%u psi", wheel, tenths / 10, tenths % 10);
+// A mark on the disk brackets the first use after each start. Found at the
+// next start, it means HmiMain ended in there: the screen is then left as it
+// was until the stick installs another version and removes the mark.
+bool mark_first_use()
+{
+    mkdir(LOG_DIR, 0755);
+    int fd = open(SCREEN_MARK, O_WRONLY | O_CREAT, 0644);
+    bool kept = fd >= 0 && fsync(fd) == 0;
+
+    if (fd >= 0) {
+        close(fd);
+    }
+
+    if (!kept) {
+        unlink(SCREEN_MARK);
+        log_line("no mark on the disk: the screen is left alone this time");
+    }
+
+    return kept;
+}
+
+// In place of the screen's own method. On E-series cars it is always called
+// with 0; with 1 HmiMain fills the fields itself.
+void on_set_visible(void *self, int on)
+{
+    if (on || listening_failed || !pthread_equal(pthread_self(), hmi_thread) ||
+        (!first_use_done && !mark_first_use())) {
+        ((SetVisible)hmimain::STOCK_SET_VISIBLE)(self, on);
+        return;
+    }
+
+    if (!listening) {
+        log_thread("tyre view");
+        listening = listen();
+        listening_failed = !listening;
+
+        if (listening) {
+            start_reader();
+        }
+    }
+
+    if (listening && ignition_on()) {
+        screen = self;
+        set_view_open(true);
+        refresh_screen();
     } else {
-        unsigned centibar = (mbar + 5) / 10;
-        snprintf(text, sizeof text, "%s: %u.%02u bar", wheel, centibar / 100, centibar % 100);
+        leave_screen();
+        ((SetVisible)hmimain::STOCK_SET_VISIBLE)(self, 0);
     }
 
-    app->updateModel(model, text);
-}
-
-const char *listening_text()
-{
-    switch (listening) {
-    case NOT_STARTED:
-        return "RDC: not started";
-    case OTHER_BUILD:
-        return "RDC: other HmiMain build";
-    case MARK_PRESENT:
-        return "RDC: last start failed";
-    case NO_DISK: {
-        static char text[40];
-        snprintf(text, sizeof text, "RDC: no disk at start (%d)", disk_errno);
-        return text;
-    }
-    case NO_EXECUTOR:
-        return "RDC: no HmiMain executor";
-    case QUEUE_REFUSED:
-        return "RDC: queue refused";
-    case QUEUED:
-        return "RDC: starting";
-    case WRONG_THREAD:
-        return "RDC: job on another thread";
-    case NO_SERVICES:
-        return "RDC: no services on thread";
-    case NO_VEHICLE:
-        return "RDC: no vehicle service";
-    case OTHER_LAYOUT:
-        return "RDC: unexpected layout";
-    case REFUSED:
-        return "RDC: listener refused";
-    default:
-        return "";
+    if (!first_use_done) {
+        first_use_done = screen != 0;
+        unlink(SCREEN_MARK);
     }
 }
 
-// HmiMain's thread, or any thread while there is no executor (request_page).
-void show_page()
+// In place of each destructor of the screen: self is one of its base classes,
+// somewhere inside the object.
+template <unsigned N> void on_destroyed(void *self)
 {
-    bool valid = raw_valid;
-    show_pressure(MODEL_FRONT_LEFT, "Front left", raw[2], valid);
-    show_pressure(MODEL_FRONT_RIGHT, "Front right", raw[3], valid);
-    show_pressure(MODEL_REAR_LEFT, "Rear left", raw[4], valid);
-    show_pressure(MODEL_REAR_RIGHT, "Rear right", raw[5], valid);
-    const char *status = "";
-
-    if (listening != LISTENING) {
-        status = listening_text();
-    } else if (!valid) {
-        status = "Waiting for the tyre pressure monitor";
-    } else if (raw[2] == NO_PRESSURE && raw[3] == NO_PRESSURE && raw[4] == NO_PRESSURE && raw[5] == NO_PRESSURE) {
-        status = "No pressures from the sensors yet";
+    if (screen && (char *)self >= (char *)screen && (char *)self < (char *)screen + hmimain::STOCK_SIZE) {
+        leave_screen();
     }
 
-    app->updateModel(MODEL_STATUS, status);
+    ((Destructor)hmimain::STOCK_DESTRUCTORS[N].method)(self);
 }
 
-// mmi.units: seven numbers, "1,2,1,3,1,1,1", the fourth the pressure unit.
-// HmiMain sends them only when the driver changes a unit.
-bool on_units(void *, const bmw::Parcel &parcel)
+const Destructor DESTROYED[] = {
+    &on_destroyed<0>, &on_destroyed<1>, &on_destroyed<2>, &on_destroyed<3>, &on_destroyed<4>,
+    &on_destroyed<5>, &on_destroyed<6>, &on_destroyed<7>, &on_destroyed<8>, &on_destroyed<9>,
+};
+
+typedef char every_destructor_is_hooked[sizeof DESTROYED / sizeof DESTROYED[0] == hmimain::STOCK_DESTRUCTOR_COUNT ? 1
+                                                                                                                 : -1];
+
+volatile unsigned long *stock_slot(unsigned index)
 {
-    bmw::BasicString<unsigned short> text;
-    const unsigned short *wide = parcel.readWString(text) ? text.c_str() : 0;
-    char ascii[sizeof units_seen];
-    unsigned length = 0;
-
-    for (; wide && wide[length] && length + 1 < sizeof ascii; length++) {
-        ascii[length] = wide[length] < 0x80 ? (char)wide[length] : '?';
-    }
-
-    ascii[length] = 0;
-
-    if (!wide) {
-        log_line("units: not readable");
-        return true;
-    }
-
-    if (strcmp(ascii, units_seen) != 0) {
-        memcpy(units_seen, ascii, sizeof units_seen);
-        char line[sizeof units_seen + 20];
-        snprintf(line, sizeof line, "units: %s", ascii);
-        log_line(line);
-    }
-
-    int code;
-
-    if (sscanf(ascii, "%*d,%*d,%*d,%d", &code) == 1 && code != pressure_unit) {
-        pressure_unit = code;
-        request_page();
-    }
-
-    return true;
+    return (volatile unsigned long *)hmimain::STOCK_VTABLE + index;
 }
 
-bool on_focus(void *, const bmw::Parcel &)
+bool stock_table_as_expected()
 {
-    log_thread("page focus");
+    bool same = *stock_slot(hmimain::SLOT_SET_VALUE) == hmimain::STOCK_SET_VALUE &&
+                *stock_slot(hmimain::SLOT_SET_UNIT) == hmimain::STOCK_SET_UNIT &&
+                *stock_slot(hmimain::SLOT_SET_VISIBLE) == hmimain::STOCK_SET_VISIBLE;
 
-    if (!units_active) {
-        units_active = true;
-        app->activateDataUpdate(DATA_UNITS, true);
-        log_line("units requested");
+    for (unsigned i = 0; i < hmimain::STOCK_DESTRUCTOR_COUNT; i++) {
+        same = same && *stock_slot(hmimain::STOCK_DESTRUCTORS[i].index) == hmimain::STOCK_DESTRUCTORS[i].method;
     }
 
-    if (listening == NOT_STARTED && executor) {
-        listening = QUEUED;
-        log_line("queueing the listener job");
-    }
-
-    request_page();
-    return true;
+    return same;
 }
 
-bool on_refresh(void *, const bmw::Parcel &)
+void hook_screen()
 {
-    log_line("refresh");
-    request_page();
-    return true;
+    if (!same_build()) {
+        return;
+    }
+
+    if (access(SCREEN_MARK, F_OK) == 0) {
+        log_line("the last use of the screen did not end: not used again");
+        return;
+    }
+
+    if (!stock_table_as_expected()) {
+        log_line("the screen's method table is not as expected: not used");
+        return;
+    }
+
+    hmi_thread = pthread_self();
+
+    for (unsigned i = 0; i < hmimain::STOCK_DESTRUCTOR_COUNT; i++) {
+        *stock_slot(hmimain::STOCK_DESTRUCTORS[i].index) = (unsigned long)DESTROYED[i];
+    }
+
+    *stock_slot(hmimain::SLOT_SET_VISIBLE) = (unsigned long)&on_set_visible;
+    hooked = true;
+    log_line("waiting for the tyre view");
+}
+
+void unhook_screen()
+{
+    if (!hooked) {
+        return;
+    }
+
+    *stock_slot(hmimain::SLOT_SET_VISIBLE) = hmimain::STOCK_SET_VISIBLE;
+
+    for (unsigned i = 0; i < hmimain::STOCK_DESTRUCTOR_COUNT; i++) {
+        *stock_slot(hmimain::STOCK_DESTRUCTORS[i].index) = hmimain::STOCK_DESTRUCTORS[i].method;
+    }
+
+    hooked = false;
 }
 
 }
@@ -620,31 +695,32 @@ extern "C" void *tyre_create(bmw::IDispatcher &dispatcher, const char *name,
         return 0;
     }
 
-    bmw::ParcelHandler refresh = {app, &on_refresh};
-    app->addHandler(ACTION_REFRESH, refresh);
-    bmw::ParcelHandler focus = {app, &on_focus};
-    app->addHandler(PAGE_MAIN, EVENT_FOCUS, focus);
-    bmw::ParcelHandler units = {app, &on_units};
-    app->addDataUpdateHandler(DATA_UNITS, units);
-    find_executor();
-    show_page();
-    log_line("ready");
+    hook_screen();
     return app;
 }
 
 extern "C" void tyre_destroy(void *plugin)
 {
     log_thread("destroy");
+    unhook_screen();
 
-    // The target belongs to HmiMain's thread; elsewhere it is left, as HmiMain is ending.
-    if (delegate_target_built && pthread_equal(pthread_self(), hmi_thread)) {
-        ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(delegate_target);
-        delegate_target_built = false;
+    if (reader_started) {
+        pthread_mutex_lock(&view_lock);
+        ending = true;
+        pthread_cond_signal(&view_changed);
+        pthread_mutex_unlock(&view_lock);
+        pthread_join(reader, 0);
     }
 
-    if (units_target_built && pthread_equal(pthread_self(), hmi_thread)) {
-        ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(units_target);
-        units_target_built = false;
+    // The targets belong to HmiMain's thread; elsewhere they are left, as HmiMain is ending.
+    if (pthread_equal(pthread_self(), hmi_thread)) {
+        if (rdc_target_built) {
+            ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(rdc_target);
+        }
+
+        if (units_target_built) {
+            ((DelegateTarget)hmimain::DELEGATE_TARGET_DONE)(units_target);
+        }
     }
 
     delete static_cast<bmw::PluginApp *>(plugin);
