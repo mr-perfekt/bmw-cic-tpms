@@ -1,0 +1,68 @@
+name: The plugin does not work
+description: No tyre screen, no values, wrong values, or trouble with the install stick
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For now only the HmiMain build `B1107-501-1121A` works; on any other build the plugin does nothing. More builds are planned.
+
+        **This page is public. Attach only `RDCLOG.TXT` and `RDCPLUGIN.TXT`.** Never attach `RDCBACKUP`, `RDCCODING.TXT`, `RDCEEPROM` or `RDCCORE`: they hold your car's data, the VIN among it, and BMW's software.
+  - type: input
+    id: car
+    attributes:
+      label: Car
+      description: Model and year.
+      placeholder: E61 530d, 2009
+    validations:
+      required: true
+  - type: input
+    id: build
+    attributes:
+      label: CIC build (HmiMain)
+      description: Leave it empty if you do not know it.
+      placeholder: B1107-501-1121A
+  - type: dropdown
+    id: rdc
+    attributes:
+      label: RDC unit
+      options:
+        - I do not know
+        - RDC LC (third generation)
+        - RDC60 or RDC72 (second generation, US cars)
+        - Another one
+    validations:
+      required: true
+  - type: dropdown
+    id: remote_hmi
+    attributes:
+      label: Is REMOTE_HMI coded active in the CIC?
+      description: "`RDCLOG.TXT` shows `fREMOTE_HMI vAKTIV` when it is. Without it the CIC loads no plugins."
+      options:
+        - "Yes"
+        - "No"
+        - I do not know
+    validations:
+      required: true
+  - type: dropdown
+    id: rdc_safety
+    attributes:
+      label: Is RDC_SAFETY coded active in the CIC?
+      description: Without it the tyre screen does not appear.
+      options:
+        - "Yes"
+        - "No"
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: screen
+    attributes:
+      label: What do you see?
+      description: What the screen shows, what you expected, and whether the ignition was on. A photo helps.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: RDCLOG.TXT and RDCPLUGIN.TXT
+      description: Put the install stick in once more after the problem, then drag both files from it into this field.
