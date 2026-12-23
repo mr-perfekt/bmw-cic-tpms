@@ -24,7 +24,7 @@
 #include "hmimain.h"
 #include "log.h"
 
-#define PLUGIN_VERSION "0.8"
+#define PLUGIN_VERSION "1.0"
 
 using tyre::LOG_DIR;
 using tyre::log_line;

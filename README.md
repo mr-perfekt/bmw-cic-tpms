@@ -10,27 +10,41 @@ screen has a field for a pressure and one for a temperature at each wheel, and
 fills them on F-series cars only. This is a plugin for HmiMain, the CIC's user
 interface, that fills them on an E-series car too.
 
-**Work in progress. There is no release yet.** Use it only if you can bring a
-CIC back on your own: keep the flash backup the stick makes, and have a way to
-write it back.
+![The stock tyre screen on an E63, pressures in bar and temperatures at each wheel](docs/tyre-screen-bar.jpg)
+
+![The same screen after switching the CIC to psi](docs/tyre-screen-psi.jpg)
+
+Use it at your own risk, and only if you can bring a CIC back on your own: keep
+the flash backup the stick makes, and have a way to write it back.
+
+## What the car needs
+
+- A tyre pressure monitor with a sensor in each wheel (RDC), from the factory
+  or retrofitted. The runflat indicator (RPA) measures no pressures.
+- A CIC with the HmiMain build `B1107-501-1121A` (E6x LCI). On any other build
+  the plugin does nothing.
+- **`REMOTE_HMI` coded active (`aktiv`) in the CIC. Without it the CIC loads no
+  plugins at all, and this one stays invisible.** The install stick only reads
+  this coding and writes it to `RDCLOG.TXT`; it does not change it. A later
+  release is to set it by itself. Until then, one of:
+  - NCS Expert. Keep it in your manual changes (FSW/PSW): coding the CIC again
+    later puts it back to its default otherwise.
+  - [EWESB Coder](https://github.com/Wozzify/EWESB-Coder-Cic), a USB stick by
+    others that codes it, and four more parameters with it, from inside the
+    CIC, without a laptop. Not tried by the author of this plugin.
+- `RDC_SAFETY` coded active in the CIC: it brings up the tyre screen itself.
 
 ## Status
 
-- Version 0.8 fills the stock screen in an emulator that runs the CIC's own
-  firmware. Not tried in a car yet. The parts it is made of have been: up to
-  0.6 the plugin had a page of its own, which showed the pressures on the
-  author's car (0.5, 2026-12-17), and the RDC unit answered the same
-  diagnosis requests from inside that car's CIC.
-- HmiMain build `B1107-501-1121A` only (E6x LCI, QNX 6.3.2 on SH4). Before it
-  touches HmiMain, the plugin compares the code at every address it uses with
-  the bytes in `src/hmimain.h`; on any other build it does nothing.
-- The CIC must be coded for the tyre screen: `RDC_SAFETY` active.
-- Plugins load only with `REMOTE_HMI` coded active in the CIC. Code it with
-  NCS Expert. Coding the CIC again later puts it back to its default unless
-  it is in your manual changes (FSW/PSW).
-- The pressures come from the RDC unit's bus message `0x31C`. Tested with the
-  third-generation unit (RDC LC). The second generation (RDC60/RDC72, US
-  cars) fills `0x31C` the same way in its firmware; not tried on a car yet.
+- 1.0 is the first release. On the author's car, an E63 with the
+  third-generation RDC unit (RDC LC), the same code (0.8, only the version
+  number differs) showed pressures and temperatures with the car standing
+  (2026-12-23). It has not been watched on a drive yet.
+- Before it touches HmiMain, the plugin compares the code at every address it
+  uses with the bytes in `src/hmimain.h`; if one differs, it does nothing.
+- The pressures come from the RDC unit's bus message `0x31C`. The second
+  generation (RDC60/RDC72, US cars) fills `0x31C` the same way in its firmware;
+  not tried on a car yet.
 - The temperatures are not on the bus. The plugin asks the RDC unit for them by
   diagnosis, through the CIC's own MOST-over-IP server: when the tyre screen is
   opened and every 15 seconds while it stays open, never otherwise. That
@@ -40,16 +54,17 @@ write it back.
 
 ## Use
 
-Vehicle information > Vehicle status, then the tyre icon. With the ignition on
-the values are there, in the units set in the CIC (bar, kPa or psi; degrees
-Celsius or Fahrenheit). The first time, dashes stand in all fields until every
-value has come, for five seconds at most; a wheel without a value keeps its
-dashes.
+Vehicle information > Vehicle status, then the tyre icon. Switch the ignition
+on: without it the screen stays grey and has no values, as the CIC's own. The
+values are in the units set in the CIC (bar, kPa or psi; degrees Celsius or
+Fahrenheit) and follow when you change them. The first time, dashes stand in
+all fields until every value has come, for five seconds at most; a wheel
+without a value keeps its dashes.
 
 ## Plan
 
-1. **1.0:** the stock screen as it is now, once it has proved itself in the car,
-   with install and remove sticks.
+1. **Coding from the stick:** the install stick sets `REMOTE_HMI` itself where
+   it is not active.
 2. **More CIC builds:** find the same functions in other HmiMain builds, by
    exported names where HmiMain has them and by code patterns where not.
 
@@ -84,16 +99,33 @@ the car's `libAppFramework.A.so`, `libCoreFramework.A.so`, `libecpp-ne.so.4`,
 
 ## Install and remove
 
-A FAT32 stick (the CIC does not read exFAT):
+1. Check that `REMOTE_HMI` is coded active, see
+   [What the car needs](#what-the-car-needs).
+2. Take a FAT32 stick (the CIC does not read exFAT) with at least 200 MB free.
+   Unpack `bmw-cic-tpms-1.0-install.zip` from the
+   [releases](https://github.com/mr-perfekt/bmw-cic-tpms/releases) into its
+   root: `copie_scr.sh` and the folder `RDC` lie at the top.
+3. Start the car's electronics and wait until the CIC is fully up, then put the
+   stick in. The first time it copies the flash before anything else, which
+   takes minutes. The CIC restarts by itself when it is done; take the stick
+   out after that.
+4. Nothing to see? `RDCLOG.TXT` on the stick has the report, with the line
+   `fREMOTE_HMI vAKTIV` when the coding is right.
+
+To remove the plugin, do the same with `bmw-cic-tpms-1.0-remove.zip`. Its
+`REMOVE.TXT` always wins: delete that file from the stick before you install
+again.
+
+With your own build, a script prepares the stick:
 
 ```sh
 stick/make-stick.sh /Volumes/STICK           # installs build/RDC
 stick/make-stick.sh /Volumes/STICK remove    # removes it
 ```
 
-Insert it with the CIC running. Before the first install the script copies
-the whole flash, `/dev/fs0` (128 MB), to `RDCBACKUP/fs0.img` on the stick, and
-installs nothing without that copy: with a programmer it restores the unit.
+Before the first install the script copies the whole flash, `/dev/fs0`
+(128 MB), to `RDCBACKUP/fs0.img` on the stick, and installs nothing without
+that copy: with a programmer it restores the unit.
 It also saves the car's coding once, as `RDCCODING.TXT` and the raw blocks in
 `RDCEEPROM/`. All of these hold the car's data, the VIN among it: keep them
 private and do not attach them to public reports. Then the script writes the
