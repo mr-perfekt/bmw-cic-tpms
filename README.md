@@ -161,6 +161,25 @@ wait until the driver opens that screen. If HmiMain ends during the first of
 those calls, the plugin leaves the screen alone from the next start on, until
 the stick installs another version.
 
+## Reporting a problem
+
+Please use the [issue form](https://github.com/mr-perfekt/bmw-cic-tpms/issues/new?template=problem.yml)
+and attach the logs. The way to get them:
+
+1. Install the release as above, even if your CIC has another build than the two
+   listed. On a build it does not know the plugin does nothing and says so in
+   its log.
+2. Open the tyre screen with the ignition on.
+3. Put the install stick in once more and leave it in for a minute or two. Only
+   now is the plugin's log copied to it. The CIC does not restart this time.
+4. Attach `RDCLOG.TXT` and `RDCPLUGIN.TXT`, and nothing else from the stick: the
+   other files hold your car's data. No `RDCPLUGIN.TXT` on the stick means that
+   the CIC did not load the plugin, most likely because `REMOTE_HMI` is not
+   coded active.
+
+Say also which build the CIC has, if you know it (the text that looks like
+`B1107-501-1121A`), and which car it is. You do not have to compile anything.
+
 ## Licence
 
 GPL-3.0, see `LICENSE`.

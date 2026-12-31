@@ -6,6 +6,8 @@ body:
       value: |
         For now only the HmiMain builds `B1107-501-1121A` and `B1107-501-1123L` work; on any other build the plugin does nothing. More builds are planned.
 
+        Another build, or not sure? Install the release anyway and send the logs: the plugin then changes nothing and writes to its log that it does not know the build. You do not have to compile anything.
+
         **This page is public. Attach only `RDCLOG.TXT` and `RDCPLUGIN.TXT`.** Never attach `RDCBACKUP`, `RDCCODING.TXT`, `RDCEEPROM` or `RDCCORE`: they hold your car's data, the VIN among it, and BMW's software.
   - type: input
     id: car
@@ -65,4 +67,4 @@ body:
     id: logs
     attributes:
       label: RDCLOG.TXT and RDCPLUGIN.TXT
-      description: Put the install stick in once more after the problem, then drag both files from it into this field.
+      description: After you have opened the tyre screen, put the install stick in once more and leave it in for a minute or two. Only then is the plugin's log on it. Drag both files from it into this field. No RDCPLUGIN.TXT on the stick means that the CIC did not load the plugin; check REMOTE_HMI.
