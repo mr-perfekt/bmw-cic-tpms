@@ -65,6 +65,7 @@ struct Build {
 
     // The stock screen's, one pair per base class, each called with a pointer
     // to that base inside the object; their slots are STOCK_DESTRUCTOR_SLOTS.
+    // All but the first pair are stubs that jump to it (src/plugin.cpp, on_destroyed).
     unsigned long stock_destructors[STOCK_DESTRUCTOR_COUNT];
 };
 
@@ -167,11 +168,13 @@ const unsigned CLAMP_15 = 0x84;
 // right, rear left, rear right, 1 3 5 7 = the temperatures; string), set unit
 // (self, 0 = pressure, 1 = temperature; string),
 // set visible (self, on).
-const unsigned STOCK_SIZE = 3588;
 const unsigned SLOT_SET_VALUE = 39;
 const unsigned SLOT_SET_UNIT = 40;
 const unsigned SLOT_SET_VISIBLE = 41;
 const unsigned STOCK_DESTRUCTOR_SLOTS[STOCK_DESTRUCTOR_COUNT] = {0, 1, 44, 45, 107, 108, 113, 114, 118, 119};
+
+// Where in the object self points, for each of them.
+const unsigned STOCK_DESTRUCTOR_BASES[STOCK_DESTRUCTOR_COUNT] = {0, 0, 4, 4, 8, 8, 12, 12, 0x15C, 0x15C};
 
 struct Fingerprint {
     unsigned long Build::*function;

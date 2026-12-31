@@ -637,14 +637,21 @@ void on_set_visible(void *self, int on)
 }
 
 // In place of each destructor of the screen: self is one of its base classes,
-// somewhere inside the object.
+// somewhere inside the object; the odd ones also free it.
+//
+// For a base class other than the first, HmiMain's table holds a stub that
+// moves self to the start of the object and jumps on through r12, HmiMain's
+// global offset table. From the plugin, with its own in r12, that jump goes
+// astray, so the destructors behind the stubs are called instead.
 template <unsigned N> void on_destroyed(void *self)
 {
-    if (screen && (char *)self >= (char *)screen && (char *)self < (char *)screen + hmimain::STOCK_SIZE) {
+    char *object = (char *)self - hmimain::STOCK_DESTRUCTOR_BASES[N];
+
+    if (object == screen) {
         leave_screen();
     }
 
-    ((Destructor)build->stock_destructors[N])(self);
+    ((Destructor)build->stock_destructors[N % 2])(object);
 }
 
 const Destructor DESTROYED[] = {
