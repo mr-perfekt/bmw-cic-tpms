@@ -40,7 +40,8 @@ the flash backup the stick makes, and have a way to write it back.
   - [EWESB Coder](https://github.com/Wozzify/EWESB-Coder-Cic), a USB stick by
     others that codes it, and four more parameters with it, from inside the
     CIC, without a laptop. Not tried by the author of this plugin.
-- `RDC_SAFETY` coded active in the CIC: it brings up the tyre screen itself.
+- `RDC` and `RDC_SAFETY` coded active in the CIC. `RDC` brings up the tyre screen
+  itself; `RDC_SAFETY` switches on the pressure and temperature fields in it.
 
 ## Status
 

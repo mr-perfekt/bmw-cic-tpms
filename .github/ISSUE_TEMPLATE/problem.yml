@@ -47,7 +47,7 @@ body:
     id: rdc_safety
     attributes:
       label: Is RDC_SAFETY coded active in the CIC?
-      description: Without it the tyre screen does not appear.
+      description: Without it the tyre screen comes up without any values.
       options:
         - "Yes"
         - "No"
