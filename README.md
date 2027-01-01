@@ -53,6 +53,10 @@ the flash backup the stick makes, and have a way to write it back.
 - 1.1 adds the build `B1107-501-1123L`: its test version 1.0.1-rc1 showed
   pressures and temperatures in an owner's E84 (2026-12-28). The owner of a
   2013 US E89 with the same build reports that it works there too (2026-12-31).
+- The owner of a 2011 US E70 with the third-generation RDC unit and
+  `B1107-501-1121A` reports that 1.1 shows all four pressures and keeps them
+  up to date (2026-12-31). On one drive the temperatures stayed at dashes,
+  probably because another app kept the CIC's diagnosis server busy.
 - 1.1 also adds the temperatures of the second-generation RDC unit. They work
   in an emulator of the CIC that runs the original firmware, with a stand-in
   for the RDC unit, and have not been in a car yet.
